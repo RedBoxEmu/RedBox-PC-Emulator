@@ -369,6 +369,12 @@ fun VMDetailsScreen(
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
+                        icon = Icons.Default.Speed,
+                        title = "Graphics Engine",
+                        value = if (vm.graphicsEngine == "RGE") "RGE (Experimental/Beta)" else "SDL (Legacy)"
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    VMDetailRow(
                         icon = Icons.Default.Tune,
                         title = "3D Acceleration",
                         value = if (vm.displayAdapter == "VirtIO VGA" && vm.threeDAcceleration) "Enabled (VirGL)" else "Disabled"

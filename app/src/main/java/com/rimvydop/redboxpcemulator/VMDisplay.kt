@@ -15,6 +15,7 @@ fun VMDisplay(
     modifier: Modifier = Modifier,
     refreshRequest: Int = 0,
     preferredFrameRate: Int = 0,
+    isRge: Boolean = true,
     onSurfaceReady: (Surface) -> Unit = {},
     onSurfaceDestroyed: () -> Unit = {}
 ) {
@@ -27,32 +28,20 @@ fun VMDisplay(
             val activity =
                 context as? MainActivity
 
-            SDLActivity.ExSDLSurface(context).apply {
+            val surfaceView = if (isRge) {
+                android.view.SurfaceView(context).apply {
+                    setZOrderMediaOverlay(true)
+                    holder.setFormat(android.graphics.PixelFormat.RGBA_8888)
+                    Log.d("RedBoxDisplay", "RGE (Experimental/Beta) Pure Native SurfaceView attached (Zero SDL Overhead)")
+                }
+            } else {
+                SDLActivity.ExSDLSurface(context).apply {
+                    SDLActivity.setRedBoxSurface(this)
+                    Log.d("RedBoxDisplay", "SDL Legacy ExSDLSurface attached to SDLActivity")
+                }
+            }
 
-                /*
-                 * IMPORTANT:
-                 * Make this the real SDLActivity surface.
-                 *
-                 * SDLActivity.getNativeSurface(),
-                 * onNativeResize(),
-                 * onNativeSurfaceChanged(),
-                 * and handleNativeState()
-                 * will now use this SurfaceView.
-                 */
-                SDLActivity.setRedBoxSurface(this)
-
-                Log.d(
-                    "RedBoxDisplay",
-                    "SDL ExSDLSurface attached to SDLActivity"
-                )
-
-                /*
-                 * Extra callback only for RedBox logging
-                 * and our existing native surface bridge.
-                 *
-                 * ExSDLSurface already has SDL's own
-                 * SurfaceHolder.Callback internally.
-                 */
+            surfaceView.apply {
                 holder.addCallback(
                     object : SurfaceHolder.Callback {
 
@@ -61,7 +50,7 @@ fun VMDisplay(
                         ) {
                             Log.d(
                                 "RedBoxDisplay",
-                                "RedBox SDL display surface created"
+                                "RedBox display surface created (RGE=$isRge)"
                             )
 
                             if (holder.surface.isValid) {
@@ -77,7 +66,7 @@ fun VMDisplay(
 
                                 Log.d(
                                     "RedBoxDisplay",
-                                    "SDL Android Surface sent to native C++"
+                                    "Android Surface sent to native C++ (RGE=$isRge)"
                                 )
 
                                 onSurfaceReady(
@@ -94,7 +83,7 @@ fun VMDisplay(
                         ) {
                             Log.d(
                                 "RedBoxDisplay",
-                                "RedBox SDL display surface changed: ${width}x${height}"
+                                "RedBox display surface changed: ${width}x${height} (RGE=$isRge)"
                             )
 
                             if (holder.surface.isValid) {
@@ -117,7 +106,7 @@ fun VMDisplay(
                         ) {
                             Log.d(
                                 "RedBoxDisplay",
-                                "RedBox SDL display surface destroyed"
+                                "RedBox display surface destroyed (RGE=$isRge)"
                             )
 
                             activity?.setQemuDisplaySurface(

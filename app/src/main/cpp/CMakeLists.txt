@@ -2,12 +2,15 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project("redboxpcemulator")
 
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+
 add_library(
         ${CMAKE_PROJECT_NAME}
         SHARED
         redboxpcemulator.cpp
         redbox_qemu.cpp
         redbox_qemu_executor.cpp
+        redbox_rge.cpp
 )
 
 target_include_directories(
@@ -26,9 +29,15 @@ find_library(
         android
 )
 
+find_library(
+        jnigraphics-lib
+        jnigraphics
+)
+
 target_link_libraries(
         ${CMAKE_PROJECT_NAME}
         ${log-lib}
         ${android-lib}
+        ${jnigraphics-lib}
         dl
 )

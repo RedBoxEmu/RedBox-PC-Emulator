@@ -86,6 +86,7 @@ fun EditVMScreen(
 
     // Display & Audio
     var displayAdapter by remember(vm) { mutableStateOf(vm.displayAdapter) }
+    var graphicsEngine by remember(vm) { mutableStateOf(vm.graphicsEngine) }
     var threeDAcceleration by remember(vm) { mutableStateOf(vm.threeDAcceleration) }
     var soundCard by remember(vm) { mutableStateOf(vm.soundCard) }
 
@@ -279,6 +280,7 @@ fun EditVMScreen(
                     machineType = machineType,
                     diskInterface = diskInterface,
                     displayAdapter = displayAdapter,
+                    graphicsEngine = graphicsEngine,
                     threeDAcceleration = threeDAcceleration && displayAdapter == "VirtIO VGA",
                     networkEnabled = networkEnabled,
                     networkAdapter = networkAdapter,
@@ -1201,6 +1203,34 @@ fun EditVMScreen(
                             }
                         }
 
+                        // Graphics Engine (Display Backend)
+                        EditSectionCard(title = "Graphics Engine (Display Backend)", icon = Icons.Filled.Tv, accent = RedBoxPurple) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                SelectChip(
+                                    label = "RGE (Experimental/Beta)",
+                                    selected = graphicsEngine == "RGE",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { graphicsEngine = "RGE" }
+
+                                SelectChip(
+                                    label = "SDL (Legacy)",
+                                    selected = graphicsEngine == "SDL",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { graphicsEngine = "SDL" }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (graphicsEngine == "RGE")
+                                    "RGE (RedBox Graphics Engine - Experimental/Beta): Pure native hardware presentation bypassing SDL for lowest latency and smoother frame rates."
+                                else
+                                    "SDL: Standard SDL2 surface display backend for legacy compatibility.",
+                                fontSize = 11.sp,
+                                color = RedBoxTextMuted
+                            )
+                        }
+
                         // Sound Card Card
                         EditSectionCard(title = "Emulated Sound Card", icon = Icons.Filled.VolumeUp, accent = RedBoxCyan) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1296,14 +1326,30 @@ fun EditVMScreen(
                                 Spacer(Modifier.height(10.dp))
                                 Text("Virtual NIC Device:", fontSize = 11.sp, color = RedBoxTextSecondary)
                                 Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                    listOf("Realtek RTL8139", "Intel E1000", "Intel E1000E", "AMD PCnet").forEach { nic ->
-                                        SelectChip(
-                                            label = nic.replace("Realtek ", "").replace("Intel ", ""),
-                                            selected = networkAdapter == nic,
-                                            modifier = Modifier.weight(1f),
-                                            accent = RedBoxStatusOnline
-                                        ) { networkAdapter = nic }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf("Realtek RTL8139", "Intel E1000", "Intel E1000E").forEach { nic ->
+                                            SelectChip(
+                                                label = nic.replace("Realtek ", "").replace("Intel ", ""),
+                                                selected = networkAdapter == nic,
+                                                modifier = Modifier.weight(1f),
+                                                accent = RedBoxStatusOnline
+                                            ) { networkAdapter = nic }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf("AMD PCnet", "VirtIO Network", "NE2000 (PCI)").forEach { nic ->
+                                            SelectChip(
+                                                label = when (nic) {
+                                                    "VirtIO Network" -> "VirtIO"
+                                                    "NE2000 (PCI)" -> "NE2000"
+                                                    else -> nic
+                                                },
+                                                selected = networkAdapter == nic,
+                                                modifier = Modifier.weight(1f),
+                                                accent = RedBoxStatusOnline
+                                            ) { networkAdapter = nic }
+                                        }
                                     }
                                 }
                             }

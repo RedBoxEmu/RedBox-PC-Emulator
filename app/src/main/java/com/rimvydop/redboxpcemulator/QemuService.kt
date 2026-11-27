@@ -46,6 +46,15 @@ class QemuService : Service() {
     private val qemuProcessActive =
         AtomicBoolean(false)
 
+    @Volatile
+    private var currentGraphicsEngine: String = "RGE"
+
+    // Last Surface received from the UI process (main-thread only).
+    private var lastSurface: Surface? = null
+
+    // Surface currently owned by the RGE native renderer (main-thread only).
+    private var rgeSurface: Surface? = null
+
     /*
      * Native QEMU bridge.
      *
@@ -81,6 +90,10 @@ class QemuService : Service() {
     ): String
 
     private external fun nativeQemuStop(): Boolean
+
+    private external fun nativeConfigureNetwork(
+        resolvConfPath: String
+    )
 
     // Part 2M.3: mouse input must execute inside the isolated :qemu process.
     private external fun nativeQemuMouseMove(
@@ -138,6 +151,28 @@ class QemuService : Service() {
 
                         val data =
                             Bundle(message.data)
+
+                        currentGraphicsEngine =
+                            data.getString("graphics_engine", "RGE") ?: "RGE"
+
+                        // A Surface may have arrived before MSG_START_VM; give it
+                        // to the backend selected for this VM.
+                        lastSurface?.let { pending ->
+                            if (pending.isValid) {
+                                try {
+                                    if (currentGraphicsEngine == "RGE") {
+                                        rgeSurface = pending
+                                    } else {
+                                        SDLActivity.setRedBoxRemoteSurface(pending)
+                                    }
+                                    nativeSetDisplaySurface(pending)
+                                } catch (error: Throwable) {
+                                    Log.w(TAG, "Could not re-register pending Surface", error)
+                                }
+                            }
+                        }
+
+                        Log.i(TAG, "Graphics engine for this VM: $currentGraphicsEngine")
 
                         val replyTo =
                             message.replyTo
@@ -268,7 +303,20 @@ class QemuService : Service() {
                                     data.getString(
                                         QemuIpc.KEY_QEMU_PARAMS,
                                         ""
-                                    )
+                                    ) ?: ""
+
+                                val graphicsEngine =
+                                    data.getString(
+                                        "graphics_engine",
+                                        "RGE"
+                                    ) ?: "RGE"
+
+                                val effectiveQemuParams =
+                                    if (graphicsEngine == "RGE" && !qemuParams.contains("-display")) {
+                                        if (qemuParams.isBlank()) "-display rge" else "$qemuParams -display rge"
+                                    } else {
+                                        qemuParams
+                                    }
 
                                 val biosDate =
                                     data.getString(
@@ -303,7 +351,7 @@ class QemuService : Service() {
                                 val highPriority =
                                     data.getBoolean(
                                         "high_priority",
-                                        false
+                                        true
                                     )
 
                                 try {
@@ -335,6 +383,15 @@ class QemuService : Service() {
                                     "Calling nativeQemuStart() in PID=${android.os.Process.myPid()}"
                                 )
 
+                                if (networkEnabled) {
+                                    try {
+                                        val resolvPath = setupResolvConf()
+                                        nativeConfigureNetwork(resolvPath)
+                                    } catch (t: Throwable) {
+                                        Log.e(TAG, "Failed configuring network DNS: ${t.message}")
+                                    }
+                                }
+
                                 val nativeStartTimeMs = android.os.SystemClock.elapsedRealtime()
 
                                 val result =
@@ -359,7 +416,7 @@ class QemuService : Service() {
                                         networkEnabled,
                                         networkAdapter,
                                         networkMode,
-                                        qemuParams,
+                                        effectiveQemuParams,
                                         biosDate,
                                         soundCard,
                                         bootPriority,
@@ -493,16 +550,30 @@ class QemuService : Service() {
                                 )
 
                             if (surface != null && surface.isValid) {
-                                /*
-                                 * Part 2H + Part 2M.2:
-                                 * Register the transferred Surface with SDLActivity in THIS
-                                 * :qemu process. When this is a real runtime resize, also
-                                 * forward the new dimensions to SDL's Android video backend.
-                                 */
-                                SDLActivity.setRedBoxRemoteSurface(surface)
-                                nativeSetDisplaySurface(surface)
+                                if (currentGraphicsEngine != "RGE") {
+                                    SDLActivity.setRedBoxRemoteSurface(surface)
+                                    nativeSetDisplaySurface(surface)
+                                } else {
+                                    /*
+                                     * RGE renders with ANativeWindow_lock (CPU producer).
+                                     * A BufferQueue accepts only ONE connected producer, so
+                                     * the previous Surface copy must be fully released before
+                                     * the new one can connect - otherwise lock() fails and
+                                     * the screen stays black.
+                                     */
+                                    nativeSetDisplaySurface(null)
+                                    rgeSurface?.let { old ->
+                                        if (old !== surface) {
+                                            try { old.release() } catch (_: Throwable) {}
+                                        }
+                                    }
+                                    rgeSurface = surface
+                                    nativeSetDisplaySurface(surface)
+                                }
+                                lastSurface = surface
 
                                 if (
+                                    currentGraphicsEngine != "RGE" &&
                                     qemuProcessActive.get() &&
                                     width > 0 &&
                                     height > 0
@@ -534,7 +605,7 @@ class QemuService : Service() {
 
                                 Log.d(
                                     TAG,
-                                    "Display Surface registered with SDL + native QEMU in PID=${android.os.Process.myPid()}"
+                                    "Display Surface registered with ${if (currentGraphicsEngine == "RGE") "RGE Native (Pure ANativeWindow)" else "SDL"} in PID=${android.os.Process.myPid()}"
                                 )
                             } else {
                                 Log.w(
@@ -558,12 +629,18 @@ class QemuService : Service() {
                         )
 
                         try {
-                            SDLActivity.setRedBoxRemoteSurface(null)
+                            if (currentGraphicsEngine != "RGE") {
+                                SDLActivity.setRedBoxRemoteSurface(null)
+                            }
                             nativeSetDisplaySurface(null)
-
+                            rgeSurface?.let { old ->
+                                try { old.release() } catch (_: Throwable) {}
+                            }
+                            rgeSurface = null
+                            lastSurface = null
                             Log.d(
                                 TAG,
-                                "SDL + native QEMU display Surface cleared"
+                                "${if (currentGraphicsEngine == "RGE") "RGE Native" else "SDL"} display Surface cleared"
                             )
                         } catch (error: Throwable) {
                             Log.e(
@@ -681,7 +758,9 @@ class QemuService : Service() {
         qemuExecutor.shutdownNow()
 
         try {
-            SDLActivity.setRedBoxRemoteSurface(null)
+            if (currentGraphicsEngine != "RGE") {
+                SDLActivity.setRedBoxRemoteSurface(null)
+            }
             nativeSetDisplaySurface(null)
         } catch (error: Throwable) {
             Log.w(
@@ -987,5 +1066,47 @@ class QemuService : Service() {
 
             false
         }
+    }
+
+    private fun setupResolvConf(): String {
+        val resolvFile = File(filesDir, "resolv.conf")
+        val dnsList = LinkedHashSet<String>()
+
+        try {
+            val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            if (cm != null) {
+                val activeNetwork = cm.activeNetwork
+                val linkProps = cm.getLinkProperties(activeNetwork)
+                linkProps?.dnsServers?.forEach { addr ->
+                    val ip = addr.hostAddress
+                    // Prefer IPv4 for QEMU SLIRP user-mode NAT routing
+                    if (!ip.isNullOrBlank() && !ip.contains(":")) {
+                        dnsList.add(ip)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Could not fetch active network DNS: ${e.message}")
+        }
+
+        // Always include Google and Cloudflare DNS as rock-solid fallbacks
+        dnsList.add("8.8.8.8")
+        dnsList.add("1.1.1.1")
+        dnsList.add("8.8.4.4")
+
+        try {
+            resolvFile.parentFile?.mkdirs()
+            resolvFile.printWriter().use { out ->
+                out.println("# RedBox QEMU SLIRP DNS Configuration")
+                dnsList.forEach { dns ->
+                    out.println("nameserver $dns")
+                }
+            }
+            Log.i(TAG, "Generated resolv.conf at ${resolvFile.absolutePath} with: ${dnsList.joinToString(", ")}")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to write resolv.conf", e)
+        }
+
+        return resolvFile.absolutePath
     }
 }

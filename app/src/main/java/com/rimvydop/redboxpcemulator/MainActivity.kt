@@ -1,4 +1,6 @@
-﻿package com.rimvydop.redboxpcemulator
+package com.rimvydop.redboxpcemulator
+
+import androidx.activity.enableEdgeToEdge
 
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.*
@@ -70,6 +72,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -177,7 +180,7 @@ private object RedBoxSupportLog {
 
         return buildString {
             appendLine("RedBox PC Emulator Support Log")
-            appendLine("App version: 1.1.0")
+            appendLine("App version: 1.2.0")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
@@ -459,6 +462,7 @@ class MainActivity : SDLActivity() {
     private external fun stringFromJNI(): String
     private external fun nativeQemuStatus(): String
     private external fun nativeQemuStop(): Boolean
+    private external fun nativeConfigureNetwork(resolvConfPath: String)
     private external fun nativeQemuStart(
         ramMb: Int,
         cpuCores: Int,
@@ -941,6 +945,7 @@ class MainActivity : SDLActivity() {
             put("bootPriority", vm.bootPriority)
             put("firmwareMode", vm.firmwareMode)
             put("highPriority", vm.highPriority)
+            put("graphicsEngine", vm.graphicsEngine)
         }
 
     private fun jsonToVM(json: JSONObject): VMModel =
@@ -972,6 +977,7 @@ class MainActivity : SDLActivity() {
                 },
             displayAdapter = json.optString("displayAdapter", "Standard VGA"),
             threeDAcceleration = json.optBoolean("threeDAcceleration", false),
+            graphicsEngine = json.optString("graphicsEngine", "RGE"),
             networkEnabled = json.optBoolean("networkEnabled", true),
             networkAdapter =
                 json.optString("networkAdapter", "Realtek RTL8139"),
@@ -1205,7 +1211,7 @@ class MainActivity : SDLActivity() {
         sendRedBoxMouseButton(button = 0, down = false)
     }
 
-    private fun sendRedBoxMouseButton(
+    fun sendRedBoxMouseButton(
         button: Int,
         down: Boolean
     ) {
@@ -1246,7 +1252,7 @@ class MainActivity : SDLActivity() {
         }
     }
 
-    private fun sendRedBoxKeyboardKey(
+    fun sendRedBoxKeyboardKey(
         keyCode: Int,
         down: Boolean
     ) {
@@ -1282,6 +1288,13 @@ class MainActivity : SDLActivity() {
     }
 
     /*
+    fun sendRedBoxKeyboardKeyPress(keyCode: Int) {
+        sendRedBoxKeyboardKey(keyCode, true)
+        mainHandler.postDelayed({
+            sendRedBoxKeyboardKey(keyCode, false)
+        }, 50)
+    }
+
      * REDBOX Keyboard IME bridge:
      * Android software keyboards usually commit text through InputConnection
      * instead of producing ordinary KeyEvent objects. SDLActivity forwards that
@@ -1580,6 +1593,7 @@ class MainActivity : SDLActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         setupBilling()
@@ -1590,7 +1604,7 @@ class MainActivity : SDLActivity() {
 
         val qemuStatus = nativeQemuStatus()
         Log.d("RedBoxQEMU", qemuStatus)
-        RedBoxSupportLog.add("RedBox 1.1.0 started; native QEMU status: $qemuStatus")
+        RedBoxSupportLog.add("RedBox 1.2.0 started; native QEMU status: $qemuStatus")
 
         // Stage 5B: load/migrate first, then expose the complete VM library.
         loadSavedVM()
@@ -1670,6 +1684,7 @@ class MainActivity : SDLActivity() {
                             putString(QemuIpc.KEY_DISK_INTERFACE, vm.diskInterface)
                             putString(QemuIpc.KEY_DISPLAY_ADAPTER, vm.displayAdapter)
                             putBoolean("three_d_acceleration", vm.threeDAcceleration && vm.displayAdapter == "VirtIO VGA")
+                            putString("graphics_engine", vm.graphicsEngine)
                             putBoolean(QemuIpc.KEY_NETWORK_ENABLED, vm.networkEnabled)
                             putString(QemuIpc.KEY_NETWORK_ADAPTER, vm.networkAdapter)
                             putString(QemuIpc.KEY_NETWORK_MODE, vm.networkMode)
@@ -2443,7 +2458,7 @@ fun RedBoxApp(
                     },
                     onQuickAccess = { category ->
                         selectedFileFilter = category
-                        selectedTab = 2
+                        selectedTab = 3
                     }
                 )
 
@@ -2463,7 +2478,11 @@ fun RedBoxApp(
                     }
                 )
 
-                2 -> RedBoxFilesMaterial(
+                2 -> RedBoxVmsShopScreen(
+                    modifier = Modifier.padding(innerPadding)
+                )
+
+                3 -> RedBoxFilesMaterial(
                     modifier = Modifier.padding(innerPadding),
                     createdVM = selectedVM ?: savedVMs.firstOrNull(),
                     selectedFilter = selectedFileFilter,
@@ -2650,10 +2669,11 @@ private fun RedBoxBottomBar(
     selectedTab: Int,
     onSelected: (Int) -> Unit
 ) {
-    val labels = listOf("Home", "VMs", "Files", "Settings")
+    val labels = listOf("Home", "VMs", "VMs Shop", "Files", "Settings")
     val icons = listOf(
         Icons.Filled.Home,
         Icons.Filled.List,
+        Icons.Filled.ShoppingCart,
         Icons.Filled.Menu,
         Icons.Filled.Settings
     )
@@ -2662,7 +2682,7 @@ private fun RedBoxBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -2685,7 +2705,7 @@ private fun RedBoxBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 7.dp, vertical = 8.dp),
+                    .padding(horizontal = 5.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 labels.forEachIndexed { index, label ->
@@ -2696,39 +2716,56 @@ private fun RedBoxBottomBar(
                         label = "navHighlight"
                     )
                     val iconSize by animateDpAsState(
-                        targetValue = if (selected) 25.dp else 22.dp,
+                        targetValue = if (selected) 23.dp else 20.dp,
                         animationSpec = tween(durationMillis = 260),
                         label = "navIcon"
                     )
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 2.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .padding(horizontal = 1.dp)
+                            .clip(RoundedCornerShape(18.dp))
                             .background(accent.copy(alpha = 0.14f * highlight))
                             .clickable { onSelected(index) }
-                            .padding(vertical = 9.dp),
+                            .padding(vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = icons[index],
-                            contentDescription = label,
-                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(iconSize)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = icons[index],
+                                contentDescription = label,
+                                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(iconSize)
+                            )
+                            if (index == 2) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0xFFFF2A42),
+                                    modifier = Modifier.offset(x = 10.dp, y = (-4).dp)
+                                ) {
+                                    Text(
+                                        text = "SOON",
+                                        fontSize = 7.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = label,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Box(
                             modifier = Modifier
-                                .width(if (selected) 18.dp else 4.dp)
+                                .width(if (selected) 14.dp else 4.dp)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(100.dp))
                                 .background(accent.copy(alpha = highlight))
@@ -2771,7 +2808,7 @@ private fun RedBoxHomeMaterial(
                     letterSpacing = 1.4.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
-                Text("v1.1.0", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                Text("v1.2.0", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -3613,6 +3650,289 @@ private fun RedBoxVMsMaterial(
 }
 
 @Composable
+private fun RedBoxVmsShopScreen(
+    modifier: Modifier
+) {
+    val scrollState = rememberScrollState()
+    val accent = MaterialTheme.colorScheme.primary
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        // Top Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "VMs Shop",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "OS Templates & Virtual Appliances",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x33FF2A42),
+                border = BorderStroke(1.dp, Color(0x80FF2A42))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF2A42))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "COMING SOON",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFF4D64)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Hero Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF141923)),
+            border = BorderStroke(1.dp, Color(0x33FFFFFF))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = accent.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                    modifier = Modifier.size(68.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ShoppingCart,
+                            contentDescription = "Shop",
+                            tint = accent,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "RedBox VMs Marketplace",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "Download ready-to-run operating systems and retro gaming images pre-configured for RedBox with one click. No manual ISO installation required!",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = Color(0x26FF2A42),
+                    border = BorderStroke(1.dp, Color(0x66FF2A42))
+                ) {
+                    Text(
+                        text = "🚀 In Active Development for Upcoming Release",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFFF6B7E),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Text(
+            text = "Upcoming VM Catalogs",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            text = "Here is a sneak peek of what will be available in the VMs Shop:",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Catalog Preview Items
+        ShopPreviewCard(
+            icon = Icons.Filled.Computer,
+            iconTint = Color(0xFF2979FF),
+            title = "Classic Windows Deck",
+            badge = "Coming Soon",
+            description = "Windows 95, Windows 98 SE, and Windows XP SP3 pre-installed with sound drivers, optimal RAM, and seamless cursor tracking."
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ShopPreviewCard(
+            icon = Icons.Filled.Dns,
+            iconTint = Color(0xFF00E676),
+            title = "Linux Workstations",
+            badge = "Coming Soon",
+            description = "Lightweight Alpine Desktop, TinyCore, and Debian Minimal configured for high-speed multi-threaded TCG emulation."
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ShopPreviewCard(
+            icon = Icons.Filled.Gamepad,
+            iconTint = Color(0xFFFF9100),
+            title = "Retro Gaming Arcade",
+            badge = "Coming Soon",
+            description = "MS-DOS 6.22 and FreeDOS bundled with Sound Blaster 16 drivers, pre-configured touch gamepad bindings, and retro shareware classics."
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ShopPreviewCard(
+            icon = Icons.Filled.Terminal,
+            iconTint = Color(0xFFD500F9),
+            title = "Developer & Utility OS",
+            badge = "Coming Soon",
+            description = "ReactOS, KolibriOS, and FreeDOS disk recovery utility suites ready for instant testing and retro software experimentation."
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Community Feedback Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, Color(0x1AFFFFFF))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Request a Virtual Machine OS",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Have a favorite OS or appliance you want added to the VMs Shop? Join our Discord or YouTube channel to request and vote!",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ShopPreviewCard(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    badge: String,
+    description: String
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, Color(0x1AFFFFFF))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = iconTint.copy(alpha = 0.15f),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color(0x26FF9100)
+                    ) {
+                        Text(
+                            text = badge,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFF9100),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = description,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RedBoxFilesMaterial(
     modifier: Modifier,
     createdVM: VMModel?,
@@ -4040,7 +4360,7 @@ private fun RedBoxSettingsMaterial(
             title = { Text("About RedBox") },
             text = {
                 Text(
-                    "RedBox PC Emulator\nVersion 1.1.0\n\n" +
+                    "RedBox PC Emulator\nVersion 1.2.0\n\n" +
                             "A QEMU-based PC emulator for Android.\n\n" +
                             "Run. Explore. Create."
                 )
@@ -4056,27 +4376,43 @@ private fun RedBoxSettingsMaterial(
     if (showWhatsNewDialog) {
         AlertDialog(
             onDismissRequest = { showWhatsNewDialog = false },
-            title = { Text("What's New in v1.1.0") },
+            title = { Text("What's New in v1.2.0") },
             text = {
                 Column(
                     modifier = Modifier
-                        .height(420.dp)
+                        .height(440.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Text("Version 1.1.0 â€” Obsidian Redesign & Studio", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Welcome to RedBox 1.1.0! A major upgrade introducing our Obsidian Cyberdeck UI, categorized VM studio, and enhanced system controls.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Version 1.2.0 \u2014 RGE Graphics Engine, Guest Internet Fix, VMs Shop & Telemetry", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Welcome to RedBox 1.2.0! A breakthrough update introducing our custom native graphics engine, fully restored guest internet connectivity, VMs Shop marketplace preview, and gaming telemetry.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text("âœ¨ Obsidian Cyberdeck Design", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Sleek OLED dark interface with Crimson accents, dynamic status indicators, and live hardware telemetry (CPU cores, available RAM, QEMU engine health).", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+
+                    Text("\uD83C\uDF10 Working Guest Network & Internet Access", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Resolved guest network connectivity and DNS failures on Android. Injected dynamic SLIRP DNS interceptor routed to active host name servers (with 8.8.8.8 and 1.1.1.1 fallbacks), explicit DHCP subnet configuration, and expanded network adapters (VirtIO Network, NE2000, Realtek RTL8139, Intel E1000, Intel E1000E, AMD PCnet).", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text("âš¡ Categorized 'Edit VM' Studio", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("New modular 4-tab configuration (Compute, Storage, Display & Sound, System) featuring quick 1-tap selectors for RAM, Cores, and GPUs with an instant top-bar Save button.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+
+                    Text("\uD83D\uDE80 RGE (RedBox Graphics Engine) [Experimental/Beta]", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("New pure native graphics engine running QEMU with zero SDL display overhead ('-display none'). Synchronizes directly with QEMU's event loop via Bottom Halves and native timers, rendering asynchronously through ARM NEON SIMD vector conversion and ANativeWindow direct hardware blit for ultra-low latency.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text("ðŸ–¥ï¸ Enhanced Viewport HUD & Safe Shutdown", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Floating translucent toolbar with keyboard/mouse shortcuts, screen scaling toggles, and safe ACPI shutdown prompts to protect guest disk state.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+
+                    Text("\uD83D\uDED2 VMs Shop in Navigation Bar [Coming Soon]", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("New VMs Shop tab added to the main navigation bar! Soon you will be able to browse, download, and launch curated, pre-installed Windows, Linux, and retro DOS virtual machine operating systems with a single tap.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text("ðŸ“š Premium VM Library & Refined Diagnostics", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Instant search and filter chips across machines, updated diagnostic logs, and official RedBox v1.1.0 release alignment.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+
+                    Text("\u26A1 Turbocharged Performance Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Upgraded default TCG translation cache to 512 MB and elevated QEMU CPU scheduling priority (Thread Priority Urgent Display), providing smoother emulation and faster guest execution.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text("\uD83C\uDFAE On-Screen Touch Gamepad & Keyboard", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("New dedicated gaming overlay featuring responsive D-Pad directions, classic action buttons (A/Enter, B/Space, X/Esc, Y/Tab), and quick modifiers (Ctrl, Alt, Shift, F1, F5, F12) hooked directly to QEMU key events.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text("\uD83D\uDCCA Live Performance Telemetry HUD", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Translucent floating HUD overlay tracking real-time rendering FPS, vCPU core allocations, guest RAM, TCG engine status, and display driver in real-time.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text("\uD83D\uDD27 Quick-Access Viewport Toolbar", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Instant single-tap toggles for Gamepad ('Pad') and Telemetry ('HUD') directly from the running VM toolbar and control deck.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
             },
             confirmButton = {
@@ -4158,7 +4494,7 @@ private fun RedBoxSettingsMaterial(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.1.0 Support Log")
+                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.2.0 Support Log")
                             putExtra(Intent.EXTRA_TEXT, report)
                         }
                         context.startActivity(
@@ -4246,8 +4582,8 @@ private fun RedBoxSettingsMaterial(
     }
 
     val installedVersion = remember(context.packageName) {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.0" }
-        catch (_: Exception) { "1.1.0" }
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.0" }
+        catch (_: Exception) { "1.2.0" }
     }
     var selectedCategory by rememberSaveable { mutableStateOf("Personal") }
     val categories = listOf("Personal", "App & tools", "Community")

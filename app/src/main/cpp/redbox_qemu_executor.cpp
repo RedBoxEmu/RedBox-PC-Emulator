@@ -12,28 +12,288 @@
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
+#include <elf.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <arpa/inet.h>
+#include <cstdarg>
+#include <cinttypes>
+#include "redbox_rge.h"
 
 #define REDBOX_TAG "RedBoxQEMU"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, REDBOX_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, REDBOX_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, REDBOX_TAG, __VA_ARGS__)
+
+/*
+ * ============================================================================
+ * RedBox Android SLIRP Network & DNS Interceptor Subsystem
+ *
+ * Problem on Android:
+ * libslirp (QEMU User Networking) requires nameservers to forward guest DNS.
+ * In get_dns_addr_resolv_conf(), it attempts to open and parse "/etc/resolv.conf".
+ * On Android, "/etc/resolv.conf" does not exist and cannot be written to.
+ * As a result, guest VMs receive DHCP but fail all DNS resolutions, causing
+ * guests (Windows / Linux) to show "No Internet" and web browsing to fail.
+ *
+ * Solution:
+ * 1. Seed libslirp.so's internal 'dns_addr' and 'dns_addr_time' cache directly
+ *    in memory (Google DNS 8.8.8.8 or active host DNS).
+ * 2. Hook stat(), fopen(), and open() via libslirp.so's GOT (.got.plt) so any
+ *    access to "/etc/resolv.conf" is seamlessly redirected to the application's
+ *    generated resolv.conf containing active Android host DNS servers + Google
+ *    and Cloudflare fallbacks.
+ * ============================================================================
+ */
+
+static std::string g_resolvConfPath;
+static int (*g_orig_stat)(const char *pathname, struct stat *statbuf) = nullptr;
+static FILE* (*g_orig_fopen)(const char *pathname, const char *mode) = nullptr;
+static int (*g_orig_open)(const char *pathname, int flags, ...) = nullptr;
+
+static bool isResolvConfPath(const char* pathname) {
+    if (pathname == nullptr) return false;
+    return (strstr(pathname, "resolv.conf") != nullptr || strcmp(pathname, "/etc/resolv.conf") == 0);
+}
+
+static const char* getEffectiveResolvPath() {
+    if (!g_resolvConfPath.empty()) {
+        return g_resolvConfPath.c_str();
+    }
+    return "/data/data/com.rimvydop.redboxpcemulator/files/resolv.conf";
+}
+
+static void ensureDefaultResolvConf() {
+    const char* target = getEffectiveResolvPath();
+    struct stat st;
+    if (stat(target, &st) != 0 || st.st_size == 0) {
+        FILE* f = fopen(target, "w");
+        if (f != nullptr) {
+            fprintf(f, "# RedBox Default DNS\nnameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 8.8.4.4\n");
+            fclose(f);
+            LOGI("RedBox Network: Created default resolv.conf at %s", target);
+        }
+    }
+}
+
+static int redbox_slirp_hooked_stat(const char *pathname, struct stat *statbuf) {
+    if (isResolvConfPath(pathname)) {
+        ensureDefaultResolvConf();
+        const char* target = getEffectiveResolvPath();
+        LOGI("RedBox SLIRP Hook: stat(%s) -> %s", pathname, target);
+        int res = (g_orig_stat != nullptr) ? g_orig_stat(target, statbuf) : stat(target, statbuf);
+        if (res == 0) {
+            return 0;
+        }
+        LOGW("RedBox SLIRP Hook: stat on %s failed (errno=%d)", target, errno);
+    }
+    return (g_orig_stat != nullptr) ? g_orig_stat(pathname, statbuf) : stat(pathname, statbuf);
+}
+
+static FILE* redbox_slirp_hooked_fopen(const char *pathname, const char *mode) {
+    if (isResolvConfPath(pathname)) {
+        ensureDefaultResolvConf();
+        const char* target = getEffectiveResolvPath();
+        LOGI("RedBox SLIRP Hook: fopen(%s, %s) -> %s", pathname, mode, target);
+        FILE* fp = (g_orig_fopen != nullptr) ? g_orig_fopen(target, mode) : fopen(target, mode);
+        if (fp != nullptr) {
+            return fp;
+        }
+        LOGW("RedBox SLIRP Hook: fopen on %s failed (errno=%d)", target, errno);
+    }
+    return (g_orig_fopen != nullptr) ? g_orig_fopen(pathname, mode) : fopen(pathname, mode);
+}
+
+static int redbox_slirp_hooked_open(const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = static_cast<mode_t>(va_arg(args, int));
+        va_end(args);
+    }
+    if (isResolvConfPath(pathname)) {
+        ensureDefaultResolvConf();
+        const char* target = getEffectiveResolvPath();
+        LOGI("RedBox SLIRP Hook: open(%s) -> %s", pathname, target);
+        int fd = (g_orig_open != nullptr) ? g_orig_open(target, flags, mode) : open(target, flags, mode);
+        if (fd >= 0) {
+            return fd;
+        }
+        LOGW("RedBox SLIRP Hook: open on %s failed (errno=%d)", target, errno);
+    }
+    return (g_orig_open != nullptr) ? g_orig_open(pathname, flags, mode) : open(pathname, flags, mode);
+}
+
+struct SlirpFindContext {
+    uintptr_t baseAddr = 0;
+    const ElfW(Phdr)* phdr = nullptr;
+    size_t phnum = 0;
+};
+
+static int findSlirpCallback(struct dl_phdr_info *info, size_t size, void *data) {
+    auto *ctx = static_cast<SlirpFindContext*>(data);
+    if (info->dlpi_name != nullptr && strstr(info->dlpi_name, "libslirp.so") != nullptr) {
+        ctx->baseAddr = info->dlpi_addr;
+        ctx->phdr = info->dlpi_phdr;
+        ctx->phnum = info->dlpi_phnum;
+        return 1;
+    }
+    return 0;
+}
+
+static void installSlirpNetworkHooks() {
+    ensureDefaultResolvConf();
+
+    SlirpFindContext ctx;
+    dl_iterate_phdr(findSlirpCallback, &ctx);
+
+    if (ctx.baseAddr == 0) {
+        // Attempt dlopen in case libslirp.so isn't loaded yet
+        void* slirpLib = dlopen("libslirp.so", RTLD_NOW | RTLD_GLOBAL);
+        if (slirpLib != nullptr) {
+            dl_iterate_phdr(findSlirpCallback, &ctx);
+        }
+    }
+
+    if (ctx.baseAddr == 0) {
+        LOGW("RedBox SLIRP Hook: libslirp.so not found in process memory");
+        return;
+    }
+
+    LOGI("RedBox SLIRP Hook: libslirp.so detected at base 0x%" PRIxPTR, ctx.baseAddr);
+
+    size_t pageSize = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    if (pageSize == 0) pageSize = 4096;
+
+    // 1. Pre-seed libslirp.so internal 'dns_addr' (0x21020) and 'dns_addr_time' (0x21024)
+    uintptr_t bssPage = (ctx.baseAddr + 0x00021020) & ~(pageSize - 1);
+    if (mprotect(reinterpret_cast<void*>(bssPage), pageSize * 2, PROT_READ | PROT_WRITE) == 0) {
+        uint32_t* pDnsAddr = reinterpret_cast<uint32_t*>(ctx.baseAddr + 0x00021020);
+        uint32_t* pDnsTime = reinterpret_cast<uint32_t*>(ctx.baseAddr + 0x00021024);
+        *pDnsAddr = inet_addr("8.8.8.8");
+        *pDnsTime = static_cast<uint32_t>(time(nullptr));
+        LOGI("RedBox SLIRP Hook: Successfully seeded libslirp dns_addr to 8.8.8.8");
+    } else {
+        LOGW("RedBox SLIRP Hook: mprotect on dns_addr page failed (errno=%d)", errno);
+    }
+
+    // 2. Discover .rela.plt, .dynsym, .dynstr via PT_DYNAMIC
+    const ElfW(Dyn)* dynamic = nullptr;
+    for (size_t i = 0; i < ctx.phnum; ++i) {
+        if (ctx.phdr[i].p_type == PT_DYNAMIC) {
+            dynamic = reinterpret_cast<const ElfW(Dyn)*>(ctx.baseAddr + ctx.phdr[i].p_vaddr);
+            break;
+        }
+    }
+
+    const ElfW(Rela)* jmpRel = nullptr;
+    size_t pltRelSz = 0;
+    const ElfW(Sym)* symTab = nullptr;
+    const char* strTab = nullptr;
+
+    if (dynamic != nullptr) {
+        for (const ElfW(Dyn)* d = dynamic; d->d_tag != DT_NULL; ++d) {
+            if (d->d_tag == DT_JMPREL) {
+                jmpRel = reinterpret_cast<const ElfW(Rela)*>(
+                    (d->d_un.d_ptr >= ctx.baseAddr) ? d->d_un.d_ptr : (ctx.baseAddr + d->d_un.d_ptr)
+                );
+            } else if (d->d_tag == DT_PLTRELSZ) {
+                pltRelSz = d->d_un.d_val;
+            } else if (d->d_tag == DT_SYMTAB) {
+                symTab = reinterpret_cast<const ElfW(Sym)*>(
+                    (d->d_un.d_ptr >= ctx.baseAddr) ? d->d_un.d_ptr : (ctx.baseAddr + d->d_un.d_ptr)
+                );
+            } else if (d->d_tag == DT_STRTAB) {
+                strTab = reinterpret_cast<const char*>(
+                    (d->d_un.d_ptr >= ctx.baseAddr) ? d->d_un.d_ptr : (ctx.baseAddr + d->d_un.d_ptr)
+                );
+            }
+        }
+    }
+
+    bool hookedStat = false;
+    bool hookedFopen = false;
+    bool hookedOpen = false;
+
+    if (jmpRel != nullptr && symTab != nullptr && strTab != nullptr && pltRelSz > 0) {
+        size_t count = pltRelSz / sizeof(ElfW(Rela));
+        for (size_t i = 0; i < count; ++i) {
+            const ElfW(Rela)& rel = jmpRel[i];
+#if defined(__LP64__)
+            uint32_t symIdx = ELF64_R_SYM(rel.r_info);
+#else
+            uint32_t symIdx = ELF32_R_SYM(rel.r_info);
+#endif
+            const char* symName = strTab + symTab[symIdx].st_name;
+
+            uintptr_t gotAddr = (rel.r_offset >= ctx.baseAddr) ? rel.r_offset : (ctx.baseAddr + rel.r_offset);
+            void** gotEntry = reinterpret_cast<void**>(gotAddr);
+
+            auto patchGot = [&](void* hookFunc, void** origFunc) {
+                uintptr_t pageStart = gotAddr & ~(pageSize - 1);
+                if (mprotect(reinterpret_cast<void*>(pageStart), pageSize * 2, PROT_READ | PROT_WRITE) == 0) {
+                    if (*origFunc == nullptr) {
+                        *origFunc = *gotEntry;
+                    }
+                    *gotEntry = hookFunc;
+                }
+            };
+
+            if (strcmp(symName, "stat") == 0) {
+                patchGot(reinterpret_cast<void*>(redbox_slirp_hooked_stat), reinterpret_cast<void**>(&g_orig_stat));
+                hookedStat = true;
+                LOGI("RedBox SLIRP Hook: Hooked stat() at GOT 0x%" PRIxPTR, gotAddr);
+            } else if (strcmp(symName, "fopen") == 0) {
+                patchGot(reinterpret_cast<void*>(redbox_slirp_hooked_fopen), reinterpret_cast<void**>(&g_orig_fopen));
+                hookedFopen = true;
+                LOGI("RedBox SLIRP Hook: Hooked fopen() at GOT 0x%" PRIxPTR, gotAddr);
+            } else if (strcmp(symName, "open") == 0) {
+                patchGot(reinterpret_cast<void*>(redbox_slirp_hooked_open), reinterpret_cast<void**>(&g_orig_open));
+                hookedOpen = true;
+                LOGI("RedBox SLIRP Hook: Hooked open() at GOT 0x%" PRIxPTR, gotAddr);
+            }
+        }
+    }
+
+    // Static fallback offsets for libslirp.so arm64-v8a: stat=0x1E260, fopen=0x1E268, open=0x1E340
+    if (!hookedStat) {
+        uintptr_t gotAddr = ctx.baseAddr + 0x0001E260;
+        uintptr_t pageStart = gotAddr & ~(pageSize - 1);
+        if (mprotect(reinterpret_cast<void*>(pageStart), pageSize * 2, PROT_READ | PROT_WRITE) == 0) {
+            void** gotEntry = reinterpret_cast<void**>(gotAddr);
+            if (g_orig_stat == nullptr) g_orig_stat = reinterpret_cast<int(*)(const char*, struct stat*)>(*gotEntry);
+            *gotEntry = reinterpret_cast<void*>(redbox_slirp_hooked_stat);
+            LOGI("RedBox SLIRP Hook: Fallback hooked stat() at GOT 0x%" PRIxPTR, gotAddr);
+        }
+    }
+    if (!hookedFopen) {
+        uintptr_t gotAddr = ctx.baseAddr + 0x0001E268;
+        uintptr_t pageStart = gotAddr & ~(pageSize - 1);
+        if (mprotect(reinterpret_cast<void*>(pageStart), pageSize * 2, PROT_READ | PROT_WRITE) == 0) {
+            void** gotEntry = reinterpret_cast<void**>(gotAddr);
+            if (g_orig_fopen == nullptr) g_orig_fopen = reinterpret_cast<FILE*(*)(const char*, const char*)>(*gotEntry);
+            *gotEntry = reinterpret_cast<void*>(redbox_slirp_hooked_fopen);
+            LOGI("RedBox SLIRP Hook: Fallback hooked fopen() at GOT 0x%" PRIxPTR, gotAddr);
+        }
+    }
+    if (!hookedOpen) {
+        uintptr_t gotAddr = ctx.baseAddr + 0x0001E340;
+        uintptr_t pageStart = gotAddr & ~(pageSize - 1);
+        if (mprotect(reinterpret_cast<void*>(pageStart), pageSize * 2, PROT_READ | PROT_WRITE) == 0) {
+            void** gotEntry = reinterpret_cast<void**>(gotAddr);
+            if (g_orig_open == nullptr) g_orig_open = reinterpret_cast<int(*)(const char*, int, ...)>(*gotEntry);
+            *gotEntry = reinterpret_cast<void*>(redbox_slirp_hooked_open);
+            LOGI("RedBox SLIRP Hook: Fallback hooked open() at GOT 0x%" PRIxPTR, gotAddr);
+        }
+    }
+}
 
 static void* qemuHandle = nullptr;
 
 typedef int (*RedBoxQemuRunFunc)(int argc, char** argv);
-
-// RGE framebuffer API exported by libqemu-system-x86_64.so.
-// This only exposes the process-local copy API; it does not yet render frames.
-typedef size_t (*RedBoxRgeCopyFrameFunc)(
-        unsigned int consoleIndex,
-        uint8_t* destination,
-        size_t destinationSize,
-        int* width,
-        int* height,
-        int* stride,
-        uint32_t* format,
-        uint64_t* generation
-);
 
 // QEMU ShutdownCause is generated by QAPI. In QEMU 11.1.1,
 // SHUTDOWN_CAUSE_HOST_UI is enum value 5.
@@ -60,137 +320,14 @@ typedef void (*QemuInputQueueRelFunc)(
 );
 
 static RedBoxQemuRunFunc redBoxQemuRun = nullptr;
-static RedBoxRgeCopyFrameFunc redBoxRgeCopyFrame = nullptr;
-
-static std::atomic_bool redBoxRgeCaptureRunning(false);
-static pthread_t redBoxRgeCaptureThread;
-static bool redBoxRgeCaptureThreadStarted = false;
-
-static void* redBoxRgeCaptureWorker(void*) {
-    uint64_t lastGeneration = UINT64_MAX;
-    int lastWidth = 0;
-    int lastHeight = 0;
-    int lastStride = 0;
-    uint32_t lastFormat = 0;
-    std::vector<uint8_t> pixels;
-
-    // Diagnostic counters are logged periodically so Logcat does not fill
-    // with one message per poll while a guest is booting.
-    unsigned int emptyPolls = 0;
-    unsigned int failedCopies = 0;
-    unsigned int successfulCopies = 0;
-    unsigned int pollsSinceDiagnostic = 0;
-
-    LOGI("RGE frame-capture worker started");
-
-    while (redBoxRgeCaptureRunning.load()) {
-        if (redBoxRgeCopyFrame == nullptr) {
-            LOGE("RGE diagnostic: framebuffer API pointer became null");
-            break;
-        }
-
-        int width = 0;
-        int height = 0;
-        int stride = 0;
-        uint32_t format = 0;
-        uint64_t generation = 0;
-
-        // A NULL destination queries the current frame's required byte count
-        // and metadata without copying pixels.
-        const size_t required = redBoxRgeCopyFrame(
-                0, nullptr, 0, &width, &height, &stride, &format, &generation);
-
-        if (required == 0 || width <= 0 || height <= 0 || stride <= 0) {
-            ++emptyPolls;
-            ++pollsSinceDiagnostic;
-
-            if (pollsSinceDiagnostic >= 20) {
-                LOGI("RGE diagnostic: no frame yet; emptyPolls=%u lastQuery={bytes=%zu width=%d height=%d stride=%d format=0x%08x generation=%llu}",
-                     emptyPolls, required, width, height, stride, format,
-                     static_cast<unsigned long long>(generation));
-                pollsSinceDiagnostic = 0;
-            }
-
-            usleep(100000);
-            continue;
-        }
-
-        if (pixels.size() != required) {
-            pixels.resize(required);
-            LOGI("RGE diagnostic: resized capture buffer to %zu bytes", required);
-        }
-
-        const size_t copied = redBoxRgeCopyFrame(
-                0, pixels.data(), pixels.size(),
-                &width, &height, &stride, &format, &generation);
-
-        if (copied > 0) {
-            ++successfulCopies;
-
-            if (generation != lastGeneration ||
-                width != lastWidth ||
-                height != lastHeight ||
-                stride != lastStride ||
-                format != lastFormat) {
-                LOGI("RGE frame captured: %dx%d stride=%d format=0x%08x bytes=%zu generation=%llu",
-                     width, height, stride, format, copied,
-                     static_cast<unsigned long long>(generation));
-
-                lastGeneration = generation;
-                lastWidth = width;
-                lastHeight = height;
-                lastStride = stride;
-                lastFormat = format;
-            }
-        } else {
-            ++failedCopies;
-            ++pollsSinceDiagnostic;
-
-            if (pollsSinceDiagnostic >= 20) {
-                LOGI("RGE diagnostic: frame metadata exists but copy returned 0; required=%zu dimensions=%dx%d stride=%d format=0x%08x generation=%llu failedCopies=%u",
-                     required, width, height, stride, format,
-                     static_cast<unsigned long long>(generation), failedCopies);
-                pollsSinceDiagnostic = 0;
-            }
-        }
-
-        // Capture/logging milestone only. Pixel presentation is a separate
-        // step; do not draw into the SDL surface from this worker.
-        usleep(33333);
-    }
-
-    LOGI("RGE frame-capture worker stopped; emptyPolls=%u successfulCopies=%u failedCopies=%u",
-         emptyPolls, successfulCopies, failedCopies);
-    return nullptr;
-}
 
 static bool startRedBoxRgeCapture() {
-    if (redBoxRgeCopyFrame == nullptr) {
-        LOGE("Cannot start RGE capture: framebuffer API unavailable");
-        return false;
-    }
-
-    redBoxRgeCaptureRunning.store(true);
-    const int result = pthread_create(
-            &redBoxRgeCaptureThread, nullptr, redBoxRgeCaptureWorker, nullptr);
-
-    if (result != 0) {
-        redBoxRgeCaptureRunning.store(false);
-        LOGE("Could not start RGE frame-capture worker: pthread_create=%d", result);
-        return false;
-    }
-
-    redBoxRgeCaptureThreadStarted = true;
+    redbox_rge_start();
     return true;
 }
 
 static void stopRedBoxRgeCapture() {
-    redBoxRgeCaptureRunning.store(false);
-
-    if (redBoxRgeCaptureThreadStarted) {
-        pthread_join(redBoxRgeCaptureThread, nullptr);
-        redBoxRgeCaptureThreadStarted = false;
-    }
+    redbox_rge_stop();
 }
 static QemuSystemShutdownRequestFunc qemuSystemShutdownRequest = nullptr;
 
@@ -801,27 +938,15 @@ static bool loadQemuEngine() {
         return false;
     }
 
-    dlerror();
-
-    redBoxRgeCopyFrame =
-            reinterpret_cast<RedBoxRgeCopyFrameFunc>(
-                    dlsym(
-                            qemuHandle,
-                            "redbox_rge_copy_frame"
-                    )
-            );
-
-    const char* rgeFrameError = dlerror();
-
-    if (rgeFrameError == nullptr && redBoxRgeCopyFrame != nullptr) {
-        LOGI("RGE framebuffer API found");
+    // Initialize RedBox Graphics Engine (RGE) with QEMU symbols
+    if (redbox_rge_init(qemuHandle)) {
+        LOGI("RGE engine successfully initialized with QEMU handle");
     } else {
-        LOGE(
-                "RGE framebuffer API unavailable: %s",
-                rgeFrameError != nullptr ? rgeFrameError : "symbol missing"
-        );
-        redBoxRgeCopyFrame = nullptr;
+        LOGI("RGE engine symbols partially resolved or pending");
     }
+
+    // Install SLIRP network hooks and seed DNS cache for guest internet
+    installSlirpNetworkHooks();
 
     dlerror();
 
@@ -969,6 +1094,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStop(
     }
 
     LOGI("Requesting QEMU shutdown from RedBox UI");
+    redbox_rge_stop();
     qemuSystemShutdownRequest(REDBOX_SHUTDOWN_CAUSE_HOST_UI);
     return JNI_TRUE;
 }
@@ -1014,6 +1140,9 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeSetDisplaySurface(
                 "Android display Surface cleared in native C++"
         );
     }
+
+    // Forward display surface to RedBox Graphics Engine
+    redbox_rge_set_surface(env, surface);
 }
 
 /*
@@ -1488,7 +1617,9 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     if (networkAdapter != "Realtek RTL8139" &&
         networkAdapter != "Intel E1000" &&
         networkAdapter != "Intel E1000E" &&
-        networkAdapter != "AMD PCnet") {
+        networkAdapter != "AMD PCnet" &&
+        networkAdapter != "VirtIO Network" &&
+        networkAdapter != "NE2000 (PCI)") {
         networkAdapter = "Intel E1000";
     }
 
@@ -2189,32 +2320,33 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
      */
     const bool useVirglGraphics = threeDAcceleration;
 
-    // RGE is opt-in through Advanced QEMU parameters: enter "-display rge".
-    // When absent, preserve the existing SDL display path exactly.
+    // RGE (RedBox Graphics Engine) selection.
+    // Active if "-display rge" or "-display=rge" is in qemuParams.
+    // When active, QEMU runs with "-display none" while RGE DisplayChangeListener
+    // captures frames directly from QEMU console with zero SDL overhead.
     const std::vector<std::string> requestedDisplayArgs = parseQemuParams(qemuParams);
     bool useRgeDisplay = false;
     for (size_t i = 0; i < requestedDisplayArgs.size(); ++i) {
-        if (requestedDisplayArgs[i] == "-display" &&
-            i + 1 < requestedDisplayArgs.size() &&
-            requestedDisplayArgs[i + 1] == "rge") {
-            useRgeDisplay = true;
-            break;
-        }
-        if (requestedDisplayArgs[i] == "-display=rge") {
+        if ((requestedDisplayArgs[i] == "-display" &&
+             i + 1 < requestedDisplayArgs.size() &&
+             requestedDisplayArgs[i + 1] == "rge") ||
+            requestedDisplayArgs[i] == "-display=rge") {
             useRgeDisplay = true;
             break;
         }
     }
 
+    redbox_rge_set_active(useRgeDisplay);
+
     arguments.emplace_back("-display");
     arguments.emplace_back(
             useRgeDisplay
-            ? "rge"
+            ? "none"
             : (useVirglGraphics ? "sdl,gl=es" : "sdl,gl=off")
     );
 
     LOGI("Display backend selected: %s",
-         useRgeDisplay ? "RGE (opt-in)" :
+         useRgeDisplay ? "RGE (Pure Native Direct Blit - SDL Bypassed)" :
          (useVirglGraphics ? "SDL OpenGL ES" : "SDL software"));
 
     LOGI(
@@ -2318,23 +2450,42 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     /*
      * Network Part 2:
      * QEMU user-mode networking (SLIRP/NAT) requires no root or TAP device.
-     * Give the backend a stable id, then attach the selected emulated PCI NIC.
+     * Configure explicit virtual subnet, DHCP range, and virtual DNS gateway.
      */
     if (networkEnabled) {
         arguments.emplace_back("-netdev");
-        arguments.emplace_back("user,id=redboxnet0");
+        arguments.emplace_back("user,id=redboxnet0,net=10.0.2.0/24,dhcpstart=10.0.2.15,dns=10.0.2.3");
+
+        const bool isLegacyPciNic = (networkAdapter == "Realtek RTL8139" ||
+                                     networkAdapter == "Intel E1000" ||
+                                     networkAdapter == "AMD PCnet" ||
+                                     networkAdapter == "NE2000 (PCI)");
+
+        if (machineType == "q35" && isLegacyPciNic) {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("pcie-pci-bridge,id=redbox_pci_bridge");
+        }
 
         arguments.emplace_back("-device");
 
+        std::string nicBusOption = (machineType == "q35" && isLegacyPciNic) ? ",bus=redbox_pci_bridge" : "";
+
         if (networkAdapter == "Realtek RTL8139") {
-            arguments.emplace_back("rtl8139,netdev=redboxnet0");
+            arguments.emplace_back("rtl8139,netdev=redboxnet0" + nicBusOption);
         } else if (networkAdapter == "AMD PCnet") {
-            arguments.emplace_back("pcnet,netdev=redboxnet0");
+            arguments.emplace_back("pcnet,netdev=redboxnet0" + nicBusOption);
         } else if (networkAdapter == "Intel E1000E") {
             arguments.emplace_back("e1000e,netdev=redboxnet0");
+        } else if (networkAdapter == "VirtIO Network") {
+            arguments.emplace_back("virtio-net-pci,netdev=redboxnet0");
+        } else if (networkAdapter == "NE2000 (PCI)") {
+            arguments.emplace_back("ne2k_pci,netdev=redboxnet0" + nicBusOption);
         } else {
-            arguments.emplace_back("e1000,netdev=redboxnet0");
+            arguments.emplace_back("e1000,netdev=redboxnet0" + nicBusOption);
         }
+    } else {
+        arguments.emplace_back("-nic");
+        arguments.emplace_back("none");
     }
 
     /*
@@ -2966,4 +3117,34 @@ Java_com_rimvydop_redboxpcemulator_QemuService_nativeQemuStart(
                     bootPriorityJava,
                     firmwareModeJava
             );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureNetwork(
+        JNIEnv* env,
+        jobject thiz,
+        jstring resolvConfPathJava
+) {
+    if (resolvConfPathJava != nullptr) {
+        const char* pathChars = env->GetStringUTFChars(resolvConfPathJava, nullptr);
+        if (pathChars != nullptr) {
+            g_resolvConfPath = pathChars;
+            LOGI("RedBox Network: Custom resolv.conf path configured: %s", g_resolvConfPath.c_str());
+            env->ReleaseStringUTFChars(resolvConfPathJava, pathChars);
+        }
+    }
+    installSlirpNetworkHooks();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeConfigureNetwork(
+        JNIEnv* env,
+        jobject thiz,
+        jstring resolvConfPathJava
+) {
+    Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureNetwork(
+            env,
+            thiz,
+            resolvConfPathJava
+    );
 }

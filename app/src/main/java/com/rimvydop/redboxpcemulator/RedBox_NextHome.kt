@@ -127,7 +127,7 @@ fun RedBoxNextHome(
                         border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
                     ) {
                         Text(
-                            text = "v1.1.0",
+                            text = "v1.2.0",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,

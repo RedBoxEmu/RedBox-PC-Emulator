@@ -107,6 +107,7 @@ fun CreateVMScreen(
     var diskInterface by remember { mutableStateOf("AHCI") }
     var displayAdapter by remember { mutableStateOf("Standard VGA") }
     var threeDAcceleration by remember { mutableStateOf(false) }
+    var graphicsEngine by remember { mutableStateOf("RGE") }
 
     // RedBox blank disk creator.
     var showCreateDiskDialog by remember { mutableStateOf(false) }
@@ -148,6 +149,7 @@ fun CreateVMScreen(
     var machineTypeMenu by remember { mutableStateOf(false) }
     var diskInterfaceMenu by remember { mutableStateOf(false) }
     var displayAdapterMenu by remember { mutableStateOf(false) }
+    var graphicsEngineMenu by remember { mutableStateOf(false) }
     var networkAdapterMenu by remember { mutableStateOf(false) }
     var networkModeMenu by remember { mutableStateOf(false) }
 
@@ -839,6 +841,7 @@ fun CreateVMScreen(
                                         diskInterface = diskInterface,
                                         displayAdapter = displayAdapter,
                                         threeDAcceleration = threeDAcceleration && displayAdapter == "VirtIO VGA",
+                                        graphicsEngine = graphicsEngine,
                                         networkEnabled = networkEnabled,
                                         networkAdapter = networkAdapter,
                                         networkMode = networkMode,
@@ -1308,6 +1311,42 @@ fun CreateVMScreen(
                     }
 
                     SectionCard(
+                        title = "Graphics Engine",
+                        subtitle = when (graphicsEngine) {
+                            "RGE" -> "RedBox Graphics Engine (Beta) · Pure native direct presentation with lowest latency."
+                            else -> "SDL2 · Legacy compatibility backend."
+                        },
+                        surfaceColor = surface
+                    ) {
+                        BoxSelector(
+                            value = if (graphicsEngine == "RGE") "RGE (Experimental/Beta)" else "SDL (Legacy)",
+                            expanded = graphicsEngineMenu,
+                            onClick = { graphicsEngineMenu = true },
+                            surfaceColor = surfaceVariant,
+                            accent = red
+                        )
+                        DropdownMenu(
+                            expanded = graphicsEngineMenu,
+                            onDismissRequest = { graphicsEngineMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("RGE (Experimental/Beta)") },
+                                onClick = {
+                                    graphicsEngine = "RGE"
+                                    graphicsEngineMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("SDL (Legacy)") },
+                                onClick = {
+                                    graphicsEngine = "SDL"
+                                    graphicsEngineMenu = false
+                                }
+                            )
+                        }
+                    }
+
+                    SectionCard(
                         title = "3D Acceleration",
                         subtitle = if (displayAdapter == "VirtIO VGA") {
                             if (threeDAcceleration)
@@ -1382,7 +1421,14 @@ fun CreateVMScreen(
                                 expanded = networkAdapterMenu,
                                 onDismissRequest = { networkAdapterMenu = false }
                             ) {
-                                listOf("Intel E1000", "Intel E1000E", "Realtek RTL8139", "AMD PCnet").forEach { option ->
+                                listOf(
+                                    "Realtek RTL8139",
+                                    "Intel E1000",
+                                    "Intel E1000E",
+                                    "AMD PCnet",
+                                    "VirtIO Network",
+                                    "NE2000 (PCI)"
+                                ).forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option) },
                                         onClick = {

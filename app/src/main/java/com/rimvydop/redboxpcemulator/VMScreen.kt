@@ -54,12 +54,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -118,6 +122,28 @@ fun VMScreen(
     var preferredDisplayFps by remember { mutableStateOf(0) }
     var showFpsMenu by remember { mutableStateOf(false) }
     var showShutdownConfirmation by remember { mutableStateOf(false) }
+
+    // v1.2.0: On-screen Gamepad and Performance Telemetry HUD
+    var showGamepad by remember { mutableStateOf(false) }
+    var showHud by remember { mutableStateOf(false) }
+    var currentFps by remember { mutableStateOf(60) }
+    var frameCount by remember { mutableStateOf(0) }
+    var lastFpsTime by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos {
+                frameCount++
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastFpsTime
+                if (elapsed >= 1000) {
+                    currentFps = (frameCount * 1000L / elapsed).toInt()
+                    frameCount = 0
+                    lastFpsTime = now
+                }
+            }
+        }
+    }
 
     /*
      * v0.2.0 Mouse Pointer v2
@@ -191,17 +217,6 @@ fun VMScreen(
                 )
 
             if (isFullscreen) {
-                // Part 2M.1: true edge-to-edge fullscreen, including display
-                // cutout/notch areas, around the SAME persistent SDL Surface.
-                WindowCompat.setDecorFitsSystemWindows(
-                    window,
-                    false
-                )
-
-                window.addFlags(
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN
-                )
-
                 if (android.os.Build.VERSION.SDK_INT >=
                     android.os.Build.VERSION_CODES.P
                 ) {
@@ -225,15 +240,6 @@ fun VMScreen(
                     "Part 2M immersive fullscreen enabled; persistent SDL Surface preserved"
                 )
             } else {
-                window.clearFlags(
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN
-                )
-
-                WindowCompat.setDecorFitsSystemWindows(
-                    window,
-                    true
-                )
-
                 controller.show(
                     WindowInsetsCompat.Type.systemBars()
                 )
@@ -247,11 +253,6 @@ fun VMScreen(
                         window,
                         window.decorView
                     )
-
-                WindowCompat.setDecorFitsSystemWindows(
-                    window,
-                    true
-                )
 
                 controller.show(
                     WindowInsetsCompat.Type.systemBars()
@@ -383,6 +384,30 @@ fun VMScreen(
                     actions = {
                         IconButton(
                             onClick = {
+                                showGamepad = !showGamepad
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SportsEsports,
+                                contentDescription = "Gamepad",
+                                tint = if (showGamepad) RedBoxCrimson else Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                showHud = !showHud
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Speed,
+                                contentDescription = "HUD",
+                                tint = if (showHud) RedBoxCrimson else Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
                                 SDLActivity.showRedBoxKeyboard()
                             }
                         ) {
@@ -423,7 +448,6 @@ fun VMScreen(
                         Modifier
                             .fillMaxSize()
                             .weight(1f)
-                            .background(Color.Black)
                     } else {
                         Modifier
                             .fillMaxWidth()
@@ -433,12 +457,12 @@ fun VMScreen(
                                 end = 14.dp,
                                 top = 14.dp
                             )
-                            .background(Color.Black)
                     }
             ) {
                 VMDisplay(
                     refreshRequest = displayRefreshRequest,
                     preferredFrameRate = preferredDisplayFps,
+                    isRge = vm.graphicsEngine == "RGE",
                     modifier =
                         if (isFullscreen) {
                             Modifier
@@ -618,6 +642,24 @@ fun VMScreen(
                                 )
 
                                 RedBoxToolbarButton(
+                                    icon = "🎮",
+                                    label = "Pad",
+                                    active = showGamepad,
+                                    onClick = {
+                                        showGamepad = !showGamepad
+                                    }
+                                )
+
+                                RedBoxToolbarButton(
+                                    icon = "📊",
+                                    label = "HUD",
+                                    active = showHud,
+                                    onClick = {
+                                        showHud = !showHud
+                                    }
+                                )
+
+                                RedBoxToolbarButton(
                                     icon = "⚙",
                                     label = "Settings",
                                     onClick = {
@@ -736,6 +778,25 @@ fun VMScreen(
                     }
                 }
 
+                if (showGamepad) {
+                    RedBoxOnScreenGamepad(
+                        onKey = { keyCode, down ->
+                            redBoxActivity?.sendRedBoxKeyboardKey(keyCode, down)
+                        }
+                    )
+                }
+
+                if (showHud) {
+                    RedBoxPerformanceHud(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 12.dp, top = if (isFullscreen) 64.dp else 12.dp),
+                        vm = vm,
+                        fps = currentFps,
+                        onClose = { showHud = false }
+                    )
+                }
+
                 if (showShutdownConfirmation) {
                     AlertDialog(
                         onDismissRequest = { showShutdownConfirmation = false },
@@ -850,6 +911,33 @@ fun VMScreen(
                     }
 
                     Spacer(
+                        modifier = Modifier.height(9.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "🎮",
+                            title = if (showGamepad) "Gamepad: ON" else "Gamepad",
+                            onClick = {
+                                showGamepad = !showGamepad
+                            }
+                        )
+
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "📊",
+                            title = if (showHud) "HUD: ON" else "Perf HUD",
+                            onClick = {
+                                showHud = !showHud
+                            }
+                        )
+                    }
+
+                    Spacer(
                         modifier = Modifier.height(14.dp)
                     )
 
@@ -912,6 +1000,8 @@ private fun RedBoxToolbarButton(
     val vector = when (label) {
         "Keys" -> Icons.Filled.Keyboard
         "Mouse", "Mouse Off" -> Icons.Filled.Mouse
+        "Pad" -> Icons.Filled.SportsEsports
+        "HUD" -> Icons.Filled.Speed
         "Settings" -> Icons.Filled.Settings
         "Refresh" -> Icons.Filled.Refresh
         "FPS Auto", "30 FPS", "60 FPS", "90 FPS", "120 FPS" -> Icons.Filled.Tune

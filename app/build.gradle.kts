@@ -13,8 +13,8 @@ android {
         applicationId = "com.rimvydop.redboxpcemulator"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "1.1.0"
+        versionCode = 16
+        versionName = "1.2.0"
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -23,6 +23,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += ""
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
                 abiFilters.add("arm64-v8a")
             }
         }
@@ -43,9 +44,12 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
-            optimization {
-                enable = false
-            }
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 

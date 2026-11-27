@@ -20,7 +20,7 @@ data class VMModel(
     val performancePreset: String = "Balanced",
     val cpuModel: String = "Default",
     val cpuFlags: String = "",
-    val tcgCache: String = "256 MB",
+    val tcgCache: String = "512 MB",
     val multiThreadedTcg: Boolean = true,
     val machineType: String = "pc",
 
@@ -30,6 +30,7 @@ data class VMModel(
     // Display
     val displayAdapter: String = "Standard VGA",
     val threeDAcceleration: Boolean = false,
+    val graphicsEngine: String = "RGE",
 
     // Network
     val networkEnabled: Boolean = true,
@@ -47,5 +48,5 @@ data class VMModel(
     val audioBackend: String = "Default",
     val bootPriority: String = "Hard Disk First",
     val firmwareMode: String = "Legacy BIOS",
-    val highPriority: Boolean = false
+    val highPriority: Boolean = true
 )
