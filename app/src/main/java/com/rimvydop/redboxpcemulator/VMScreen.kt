@@ -1,10 +1,15 @@
 package com.rimvydop.redboxpcemulator
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.util.Log
-import android.view.View
 import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -19,6 +24,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -40,7 +48,9 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -70,14 +81,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VMScreen(
     vm: VMModel,
+    darkTheme: Boolean = true,
+    themePack: RedBoxThemePack = RedBoxThemePack.DEFAULT,
+    onChangePrimaryIso: () -> Unit = {},
+    onEjectPrimaryIso: () -> Unit = {},
+    onChangeDriverIso: () -> Unit = {},
+    onEjectDriverIso: () -> Unit = {},
     onStop: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -89,6 +110,7 @@ fun VMScreen(
      */
     val redBoxContext = LocalContext.current
     val redBoxActivity = redBoxContext as? MainActivity
+    val scope = rememberCoroutineScope()
 
     DisposableEffect(redBoxActivity) {
         redBoxActivity?.setRedBoxVmScreenVisible(true)
@@ -112,6 +134,43 @@ fun VMScreen(
 
     var showRuntimeSettings by remember {
         mutableStateOf(false)
+    }
+
+    // v1.3.0: Customizable toolbar + CD-ROM manager + live logs + screenshots
+    var toolbarEntries by remember {
+        mutableStateOf(VmToolbarConfigStore.load(redBoxContext))
+    }
+    var showCustomizeToolbarDialog by remember { mutableStateOf(false) }
+    var showCdRomDialog by remember { mutableStateOf(false) }
+    var showLogsDialog by remember { mutableStateOf(false) }
+    var liveLogsText by remember { mutableStateOf("Loading live VM logs...") }
+    var activeSurfaceView by remember { mutableStateOf<SurfaceView?>(null) }
+
+    fun refreshLiveLogs() {
+        liveLogsText = "Refreshing logs..."
+        scope.launch {
+            val collected = withContext(Dispatchers.IO) { VmLiveLogCollector.collect() }
+            liveLogsText = collected
+        }
+    }
+
+    fun takeScreenshot() {
+        VmScreenshotHelper.captureSurface(
+            context = redBoxContext,
+            surfaceView = activeSurfaceView,
+            vmName = vm.name
+        ) { success, info ->
+            Toast.makeText(
+                redBoxContext,
+                if (success) "Screenshot saved: $info" else "Screenshot failed: $info",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    fun updateToolbarLayout(updated: List<VmToolbarEntry>) {
+        toolbarEntries = updated
+        VmToolbarConfigStore.save(redBoxContext, updated)
     }
 
     // RedBox v0.2.1 - increments whenever the user requests a display refresh.
@@ -265,80 +324,364 @@ fun VMScreen(
         onBack()
     }
 
-    if (showRuntimeSettings) {
-        AlertDialog(
-            onDismissRequest = { showRuntimeSettings = false },
-            title = { Text("Running VM Settings") },
-            text = {
-                Column {
-                    Text(text = vm.name, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("RAM: ${vm.ram}")
-                    Text("CPU cores: ${vm.cpuCores}")
-                    Text("CPU model: ${vm.cpuModel}")
-                    if (vm.cpuFlags.isNotBlank()) {
-                        Text("CPU flags: ${vm.cpuFlags}")
-                    }
-                    Text("Display: ${vm.displayAdapter}")
-                    Text(
-                        if (vm.networkEnabled) {
-                            "Network: ${vm.networkAdapter}"
-                        } else {
-                            "Network: Disabled"
+    RedBoxMaterialTheme(darkTheme = darkTheme, themePack = themePack) {
+        if (showRuntimeSettings) {
+            AlertDialog(
+                onDismissRequest = { showRuntimeSettings = false },
+                title = { Text("Running VM Settings") },
+                text = {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Text(text = vm.name, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("RAM: ${vm.ram}")
+                        Text("CPU cores: ${vm.cpuCores}")
+                        Text("CPU model: ${vm.cpuModel}")
+                        if (vm.cpuFlags.isNotBlank()) {
+                            Text("CPU flags: ${vm.cpuFlags}")
                         }
-                    )
-                    Text("Sound: ${vm.soundCard}")
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Mouse sensitivity",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(
-                            "Low" to 0.6f,
-                            "Normal" to 1.0f,
-                            "High" to 1.6f
-                        ).forEach { (label, value) ->
-                            if (mouseSensitivity == value) {
-                                Button(
-                                    onClick = { mouseSensitivity = value },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(label, fontSize = 11.sp)
-                                }
+                        Text("Display: ${vm.displayAdapter}")
+                        Text(
+                            if (vm.networkEnabled) {
+                                "Network: ${vm.networkAdapter}"
                             } else {
-                                OutlinedButton(
-                                    onClick = { mouseSensitivity = value },
-                                    modifier = Modifier.weight(1f)
+                                "Network: Disabled"
+                            }
+                        )
+                        Text("Sound: ${vm.soundCard}")
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "Mouse sensitivity",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "Low" to 0.6f,
+                                "Normal" to 1.0f,
+                                "High" to 1.6f
+                            ).forEach { (label, value) ->
+                                if (mouseSensitivity == value) {
+                                    Button(
+                                        onClick = { mouseSensitivity = value },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(label, fontSize = 11.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { mouseSensitivity = value },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(label, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                showRuntimeSettings = false
+                                showCustomizeToolbarDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Customize VM Toolbar")
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Hardware settings are locked while the VM is running. Stop the VM, then use Edit VM to change them.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showRuntimeSettings = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        if (showCustomizeToolbarDialog) {
+            val enabledCount = toolbarEntries.count { it.enabled }
+            AlertDialog(
+                onDismissRequest = { showCustomizeToolbarDialog = false },
+                containerColor = RedBoxSurface,
+                title = {
+                    Column {
+                        Text("Customize VM Toolbar", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                        Text(
+                            text = "$enabledCount of ${toolbarEntries.size} actions visible • Toggle or reorder freely",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .height(380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        toolbarEntries.forEachIndexed { index, entry ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = RedBoxSurfaceElevated,
+                                border = BorderStroke(1.dp, RedBoxCardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(label, fontSize = 11.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.action.defaultLabel,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = RedBoxTextPrimary
+                                        )
+                                        Text(
+                                            text = entry.action.description,
+                                            fontSize = 10.sp,
+                                            color = RedBoxTextSecondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { updateToolbarLayout(VmToolbarConfigStore.moveUp(toolbarEntries, index)) },
+                                        enabled = index > 0,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowUp,
+                                            contentDescription = "Move Up",
+                                            tint = if (index > 0) RedBoxTextPrimary else RedBoxTextMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { updateToolbarLayout(VmToolbarConfigStore.moveDown(toolbarEntries, index)) },
+                                        enabled = index < toolbarEntries.lastIndex,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowDown,
+                                            contentDescription = "Move Down",
+                                            tint = if (index < toolbarEntries.lastIndex) RedBoxTextPrimary else RedBoxTextMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = entry.enabled,
+                                        onCheckedChange = { checked ->
+                                            updateToolbarLayout(VmToolbarConfigStore.toggle(toolbarEntries, entry.action, checked))
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Hardware settings are locked while the VM is running. Stop the VM, then use Edit VM to change them.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp
-                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showCustomizeToolbarDialog = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                    ) {
+                        Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            updateToolbarLayout(VmToolbarConfigStore.defaultEntries())
+                            Toast.makeText(redBoxContext, "Toolbar reset to defaults", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Reset Defaults", color = RedBoxTextSecondary)
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showRuntimeSettings = false }) {
-                    Text("Close")
-                }
-            }
-        )
-    }
+            )
+        }
 
-    RedBoxMaterialTheme(darkTheme = true) {
+        if (showCdRomDialog) {
+            AlertDialog(
+                onDismissRequest = { showCdRomDialog = false },
+                containerColor = RedBoxSurface,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Album, contentDescription = null, tint = RedBoxCrimson)
+                        Spacer(Modifier.width(8.dp))
+                        Text("CD-ROM Drives", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = RedBoxSurfaceElevated,
+                            border = BorderStroke(1.dp, RedBoxCardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("CD-ROM 1 (Primary / Install ISO)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = RedBoxTextPrimary)
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = vm.isoImageName.ifBlank { "No disc mounted" },
+                                    fontSize = 12.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onChangePrimaryIso,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                                    ) {
+                                        Text(if (vm.isoImage.isBlank()) "Mount ISO" else "Change ISO", fontSize = 11.sp, color = Color.White)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onEjectPrimaryIso,
+                                        enabled = vm.isoImage.isNotBlank(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Eject", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = RedBoxSurfaceElevated,
+                            border = BorderStroke(1.dp, RedBoxCardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("CD-ROM 2 (Driver / VirtIO ISO)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = RedBoxTextPrimary)
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = vm.driverIsoImageName.ifBlank { "No driver disc mounted" },
+                                    fontSize = 12.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onChangeDriverIso,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCyan)
+                                    ) {
+                                        Text(if (vm.driverIsoImage.isBlank()) "Mount ISO" else "Change ISO", fontSize = 11.sp, color = Color.White)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onEjectDriverIso,
+                                        enabled = vm.driverIsoImage.isNotBlank(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Eject", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Changes are saved to your VM profile immediately. Restart the VM to boot or access the newly attached disc inside the guest.",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCdRomDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        if (showLogsDialog) {
+            AlertDialog(
+                onDismissRequest = { showLogsDialog = false },
+                containerColor = RedBoxSurface,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Terminal, contentDescription = null, tint = RedBoxCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Live VM Logs", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    }
+                },
+                text = {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = RedBoxTerminalBg,
+                        border = BorderStroke(1.dp, RedBoxCardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = liveLogsText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                color = RedBoxTerminalText
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { refreshLiveLogs() }) {
+                            Text("Refresh")
+                        }
+                        TextButton(
+                            onClick = {
+                                val clipboard = redBoxContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("RedBox VM Logs", liveLogsText))
+                                Toast.makeText(redBoxContext, "VM logs copied", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("Copy")
+                        }
+                        TextButton(onClick = { showLogsDialog = false }) {
+                            Text("Close")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            RedBoxSupportLog.clear()
+                            refreshLiveLogs()
+                        }
+                    ) {
+                        Text("Clear", color = RedBoxCrimson)
+                    }
+                }
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -362,14 +705,14 @@ fun VMScreen(
                         Column {
                             Text(
                                 text = vm.name,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = RedBoxTextPrimary
                             )
 
                             Text(
                                 text = "VM Screen",
                                 fontSize = 12.sp,
-                                color =
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     },
@@ -377,11 +720,22 @@ fun VMScreen(
                         IconButton(onClick = onBack) {
                             Text(
                                 text = "‹",
-                                fontSize = 30.sp
+                                fontSize = 30.sp,
+                                color = RedBoxTextPrimary
                             )
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { takeScreenshot() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CameraAlt,
+                                contentDescription = "Screenshot",
+                                tint = RedBoxTextPrimary
+                            )
+                        }
+
                         IconButton(
                             onClick = {
                                 showGamepad = !showGamepad
@@ -390,7 +744,7 @@ fun VMScreen(
                             Icon(
                                 imageVector = Icons.Filled.SportsEsports,
                                 contentDescription = "Gamepad",
-                                tint = if (showGamepad) RedBoxCrimson else Color.White
+                                tint = if (showGamepad) RedBoxCrimson else RedBoxTextPrimary
                             )
                         }
 
@@ -402,7 +756,7 @@ fun VMScreen(
                             Icon(
                                 imageVector = Icons.Filled.Speed,
                                 contentDescription = "HUD",
-                                tint = if (showHud) RedBoxCrimson else Color.White
+                                tint = if (showHud) RedBoxCrimson else RedBoxTextPrimary
                             )
                         }
 
@@ -413,7 +767,8 @@ fun VMScreen(
                         ) {
                             Text(
                                 text = "⌨",
-                                fontSize = 21.sp
+                                fontSize = 21.sp,
+                                color = RedBoxTextPrimary
                             )
                         }
 
@@ -424,13 +779,13 @@ fun VMScreen(
                         ) {
                             Text(
                                 text = "⛶",
-                                fontSize = 22.sp
+                                fontSize = 22.sp,
+                                color = RedBoxTextPrimary
                             )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor =
-                            MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 )
             }
@@ -463,6 +818,9 @@ fun VMScreen(
                     refreshRequest = displayRefreshRequest,
                     preferredFrameRate = preferredDisplayFps,
                     isRge = vm.graphicsEngine == "RGE",
+                    onSurfaceViewReady = { sv ->
+                        activeSurfaceView = sv
+                    },
                     modifier =
                         if (isFullscreen) {
                             Modifier
@@ -583,7 +941,7 @@ fun VMScreen(
                     RedBoxVmAnimatedToolbar(visible = showFullscreenToolbar) {
                         Card(
                             modifier = Modifier
-                                .padding(top = 10.dp),
+                                .padding(top = 10.dp, start = 8.dp, end = 8.dp),
                             shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = Color(0xF20F131C)
@@ -591,10 +949,12 @@ fun VMScreen(
                             border = BorderStroke(1.dp, RedBoxGlassBorderGradient)
                         ) {
                             Row(
-                                modifier = Modifier.padding(
-                                    horizontal = 6.dp,
-                                    vertical = 4.dp
-                                ),
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(
+                                        horizontal = 6.dp,
+                                        vertical = 4.dp
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
@@ -619,114 +979,125 @@ fun VMScreen(
                                     )
                                 }
 
-                                RedBoxToolbarButton(
-                                    icon = "⌨",
-                                    label = "Keys",
-                                    onClick = {
-                                        SDLActivity.showRedBoxKeyboard()
-                                    }
-                                )
+                                toolbarEntries.filter { it.enabled }.forEach { entry ->
+                                    when (entry.action) {
+                                        VmToolbarAction.KEYS -> RedBoxToolbarButton(
+                                            icon = "⌨",
+                                            label = "Keys",
+                                            onClick = { SDLActivity.showRedBoxKeyboard() }
+                                        )
 
-                                RedBoxToolbarButton(
-                                    icon = if (mouseModeEnabled) "●" else "○",
-                                    label =
-                                        if (mouseModeEnabled) {
-                                            "Mouse"
-                                        } else {
-                                            "Mouse Off"
-                                        },
-                                    active = mouseModeEnabled,
-                                    onClick = {
-                                        mouseModeEnabled = !mouseModeEnabled
-                                    }
-                                )
+                                        VmToolbarAction.MOUSE -> RedBoxToolbarButton(
+                                            icon = if (mouseModeEnabled) "●" else "○",
+                                            label = if (mouseModeEnabled) "Mouse" else "Mouse Off",
+                                            active = mouseModeEnabled,
+                                            onClick = { mouseModeEnabled = !mouseModeEnabled }
+                                        )
 
-                                RedBoxToolbarButton(
-                                    icon = "🎮",
-                                    label = "Pad",
-                                    active = showGamepad,
-                                    onClick = {
-                                        showGamepad = !showGamepad
-                                    }
-                                )
+                                        VmToolbarAction.PAD -> RedBoxToolbarButton(
+                                            icon = "🎮",
+                                            label = "Pad",
+                                            active = showGamepad,
+                                            onClick = { showGamepad = !showGamepad }
+                                        )
 
-                                RedBoxToolbarButton(
-                                    icon = "📊",
-                                    label = "HUD",
-                                    active = showHud,
-                                    onClick = {
-                                        showHud = !showHud
-                                    }
-                                )
+                                        VmToolbarAction.HUD -> RedBoxToolbarButton(
+                                            icon = "📊",
+                                            label = "HUD",
+                                            active = showHud,
+                                            onClick = { showHud = !showHud }
+                                        )
 
-                                RedBoxToolbarButton(
-                                    icon = "⚙",
-                                    label = "Settings",
-                                    onClick = {
-                                        showRuntimeSettings = true
-                                    }
-                                )
+                                        VmToolbarAction.CDROM -> RedBoxToolbarButton(
+                                            icon = "💿",
+                                            label = "CD-ROM",
+                                            active = vm.isoImage.isNotBlank() || vm.driverIsoImage.isNotBlank(),
+                                            onClick = { showCdRomDialog = true }
+                                        )
 
-                                Box {
-                                    RedBoxToolbarButton(
-                                        icon = "FPS",
-                                        label = if (preferredDisplayFps == 0) "FPS Auto" else "${preferredDisplayFps} FPS",
-                                        onClick = { showFpsMenu = true }
-                                    )
-                                    DropdownMenu(
-                                        expanded = showFpsMenu,
-                                        onDismissRequest = { showFpsMenu = false }
-                                    ) {
-                                        listOf(0, 30, 60, 90, 120).forEach { fps ->
-                                            DropdownMenuItem(
-                                                text = { Text(if (fps == 0) "Auto (system)" else "$fps FPS") },
-                                                leadingIcon = {
-                                                    if (preferredDisplayFps == fps) {
-                                                        Icon(Icons.Filled.Check, contentDescription = null)
-                                                    }
-                                                },
-                                                onClick = {
-                                                    preferredDisplayFps = fps
-                                                    showFpsMenu = false
-                                                }
+                                        VmToolbarAction.SCREENSHOT -> RedBoxToolbarButton(
+                                            icon = "📷",
+                                            label = "Shot",
+                                            onClick = { takeScreenshot() }
+                                        )
+
+                                        VmToolbarAction.LOGS -> RedBoxToolbarButton(
+                                            icon = "📜",
+                                            label = "Logs",
+                                            onClick = {
+                                                refreshLiveLogs()
+                                                showLogsDialog = true
+                                            }
+                                        )
+
+                                        VmToolbarAction.FPS -> Box {
+                                            RedBoxToolbarButton(
+                                                icon = "FPS",
+                                                label = if (preferredDisplayFps == 0) "FPS Auto" else "${preferredDisplayFps} FPS",
+                                                onClick = { showFpsMenu = true }
                                             )
+                                            DropdownMenu(
+                                                expanded = showFpsMenu,
+                                                onDismissRequest = { showFpsMenu = false }
+                                            ) {
+                                                listOf(0, 30, 60, 90, 120).forEach { fps ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(if (fps == 0) "Auto (system)" else "$fps FPS") },
+                                                        leadingIcon = {
+                                                            if (preferredDisplayFps == fps) {
+                                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            preferredDisplayFps = fps
+                                                            showFpsMenu = false
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
+
+                                        VmToolbarAction.REFRESH -> RedBoxToolbarButton(
+                                            icon = "↻",
+                                            label = "Refresh",
+                                            onClick = {
+                                                displayRefreshRequest++
+                                                Log.d("RedBoxDisplay", "Manual display refresh requested")
+                                            }
+                                        )
+
+                                        VmToolbarAction.SETTINGS -> RedBoxToolbarButton(
+                                            icon = "⚙",
+                                            label = "Settings",
+                                            onClick = { showRuntimeSettings = true }
+                                        )
+
+                                        VmToolbarAction.STOP -> RedBoxToolbarButton(
+                                            icon = "⏹",
+                                            label = "Stop",
+                                            danger = true,
+                                            onClick = { showShutdownConfirmation = true }
+                                        )
+
+                                        VmToolbarAction.BACK -> RedBoxToolbarButton(
+                                            icon = "‹",
+                                            label = "RedBox",
+                                            onClick = onBack
+                                        )
+
+                                        VmToolbarAction.HIDE -> RedBoxToolbarButton(
+                                            icon = "⌃",
+                                            label = "Hide",
+                                            onClick = { showFullscreenToolbar = false }
+                                        )
                                     }
                                 }
 
+                                // Always keep a Customize button accessible on the toolbar
                                 RedBoxToolbarButton(
-                                    icon = "↻",
-                                    label = "Refresh",
-                                    onClick = {
-                                        displayRefreshRequest++
-                                        Log.d(
-                                            "RedBoxDisplay",
-                                            "Manual display refresh requested"
-                                        )
-                                    }
-                                )
-
-                                RedBoxToolbarButton(
-                                    icon = "⏹",
-                                    label = "Stop",
-                                    danger = true,
-                                    onClick = {
-                                        showShutdownConfirmation = true
-                                    }
-                                )
-
-                                RedBoxToolbarButton(
-                                    icon = "‹",
-                                    label = "RedBox",
-                                    onClick = onBack
-                                )
-
-                                RedBoxToolbarButton(
-                                    icon = "⌃",
-                                    label = "Hide",
-                                    onClick = {
-                                        showFullscreenToolbar = false
-                                    }
+                                    icon = "✎",
+                                    label = "Edit Bar",
+                                    onClick = { showCustomizeToolbarDialog = true }
                                 )
                             }
                         }
@@ -816,7 +1187,7 @@ fun VMScreen(
                                     text = "Shutdown Machine?",
                                     fontWeight = FontWeight.Black,
                                     fontSize = 18.sp,
-                                    color = Color.White
+                                    color = RedBoxTextPrimary
                                 )
                             }
                         },
@@ -856,12 +1227,14 @@ fun VMScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(14.dp)
                 ) {
                     Text(
                         text = "VM Controls",
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = RedBoxTextPrimary
                     )
 
                     Spacer(
@@ -935,6 +1308,52 @@ fun VMScreen(
                                 showHud = !showHud
                             }
                         )
+
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "💿",
+                            title = "CD-ROM",
+                            onClick = {
+                                showCdRomDialog = true
+                            }
+                        )
+                    }
+
+                    Spacer(
+                        modifier = Modifier.height(9.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "📷",
+                            title = "Screenshot",
+                            onClick = {
+                                takeScreenshot()
+                            }
+                        )
+
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "📜",
+                            title = "Live Logs",
+                            onClick = {
+                                refreshLiveLogs()
+                                showLogsDialog = true
+                            }
+                        )
+
+                        VMControlCard(
+                            modifier = Modifier.weight(1f),
+                            icon = "✎",
+                            title = "Edit Toolbar",
+                            onClick = {
+                                showCustomizeToolbarDialog = true
+                            }
+                        )
                     }
 
                     Spacer(
@@ -1002,6 +1421,10 @@ private fun RedBoxToolbarButton(
         "Mouse", "Mouse Off" -> Icons.Filled.Mouse
         "Pad" -> Icons.Filled.SportsEsports
         "HUD" -> Icons.Filled.Speed
+        "CD-ROM" -> Icons.Filled.Album
+        "Shot" -> Icons.Filled.CameraAlt
+        "Logs" -> Icons.Filled.Terminal
+        "Edit Bar" -> Icons.Filled.Edit
         "Settings" -> Icons.Filled.Settings
         "Refresh" -> Icons.Filled.Refresh
         "FPS Auto", "30 FPS", "60 FPS", "90 FPS", "120 FPS" -> Icons.Filled.Tune
@@ -1065,8 +1488,9 @@ private fun VMControlCard(
                 16.dp
             ),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1C202A)
-        )
+            containerColor = RedBoxSurface
+        ),
+        border = BorderStroke(1.dp, RedBoxCardBorder)
     ) {
         Column(
             modifier = Modifier
@@ -1089,8 +1513,8 @@ private fun VMControlCard(
             Text(
                 text = title,
                 fontSize = 11.sp,
-                fontWeight =
-                    FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = RedBoxTextPrimary
             )
         }
     }

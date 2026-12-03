@@ -187,10 +187,10 @@ fun VMDetailsScreen(
                         // Status pill badge
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.15f) else Color(0xFF1E232F),
+                            color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.15f) else RedBoxChipBg,
                             border = BorderStroke(
                                 1.dp,
-                                if (isRunning) RedBoxStatusOnline.copy(alpha = 0.5f) else Color(0x22FFFFFF)
+                                if (isRunning) RedBoxStatusOnline.copy(alpha = 0.5f) else RedBoxChipBorder
                             )
                         ) {
                             Row(

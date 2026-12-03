@@ -15,6 +15,7 @@
 #include <link.h>
 #include <elf.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <arpa/inet.h>
 #include <cstdarg>
@@ -1647,12 +1648,33 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         diskInterface = "AHCI";
     }
 
-    if (cpuModel != "qemu64" &&
-        cpuModel != "core2duo" &&
-        cpuModel != "Nehalem" &&
-        cpuModel != "SandyBridge" &&
-        cpuModel != "Haswell" &&
-        cpuModel != "max") {
+    const std::vector<std::string> allowedCpuModels = {
+            "Default",
+            "n270",
+            "coreduo",
+            "core2duo",
+            "Penryn",
+            "Nehalem",
+            "Westmere",
+            "SandyBridge",
+            "IvyBridge",
+            "Haswell",
+            "Broadwell",
+            "Skylake-Client",
+            "Skylake-Server",
+            "Cascadelake-Server",
+            "Icelake-Server",
+            "SapphireRapids",
+            "EPYC",
+            "EPYC-Rome",
+            "EPYC-Milan",
+            "EPYC-Genoa",
+            "qemu64",
+            "max"
+    };
+
+    if (std::find(allowedCpuModels.begin(), allowedCpuModels.end(), cpuModel) == allowedCpuModels.end()) {
+        LOGW("Unsupported CPU model '%s'; falling back to Default", cpuModel.c_str());
         cpuModel = "Default";
     }
 
@@ -1667,11 +1689,13 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         machineType = "pc";
     }
 
+    const int safeCpuCores =
+            cpuCores > 0 ? std::min(static_cast<int>(cpuCores), 8) : 1;
+
     int safeTcgCacheMb =
             static_cast<int>(tcgCacheMb);
 
     // Experimental TCG cache sizes, including a 2048 MB stress test.
-    // Keep the requested value unchanged so QEMU receives the UI selection.
     if (safeTcgCacheMb != 128 &&
         safeTcgCacheMb != 256 &&
         safeTcgCacheMb != 512 &&
@@ -1680,16 +1704,29 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         safeTcgCacheMb = 256;
     }
 
+    // v1.3.0: 6 & 8 core MTTCG optimization — ensure sufficient translation block cache
+    // so multi-core guest execution does not stall on frequent TB flushes.
+    if (safeCpuCores >= 6 && safeTcgCacheMb < 512) {
+        LOGI(
+                "v1.3.0 Multi-core TCG boost: raising TB cache from %d MB to 512 MB for %d cores",
+                safeTcgCacheMb,
+                safeCpuCores
+        );
+        safeTcgCacheMb = 512;
+    }
+
     const int safeGuestRamMb =
             ramMb > 0 ? static_cast<int>(ramMb) : 512;
     LOGI(
-            "TCG cache requested: %d MB (guest RAM=%d MB)",
+            "TCG cache effective: %d MB (guest RAM=%d MB, cores=%d)",
             safeTcgCacheMb,
-            safeGuestRamMb
+            safeGuestRamMb,
+            safeCpuCores
     );
 
+    // Avoid cross-thread MTTCG barrier overhead when running a single vCPU core.
     const bool useMultiThreadedTcg =
-            multiThreadedTcg == JNI_TRUE;
+            (multiThreadedTcg == JNI_TRUE) && (safeCpuCores > 1);
 
     // CPU flags are stored as comma-separated names and validated here.
     const std::vector<std::string> allowedCpuFlags = {
@@ -2415,12 +2452,17 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             )
     );
 
+    // v1.3.0: Explicit 1-socket multi-core topology ensures Windows guests
+    // (which cap sockets to 1-2) utilize all 4, 6, and 8 virtual cores.
+    std::string smpArgument =
+            "cpus=" + std::to_string(safeCpuCores) +
+            ",sockets=1,cores=" + std::to_string(safeCpuCores) +
+            ",threads=1";
+
     arguments.emplace_back("-smp");
-    arguments.emplace_back(
-            std::to_string(
-                    cpuCores > 0 ? static_cast<int>(cpuCores) : 1
-            )
-    );
+    arguments.emplace_back(smpArgument);
+
+    LOGI("v1.3.0 SMP topology: %s", smpArgument.c_str());
 
     if (cpuModel != "Default" || !enabledCpuFlags.empty()) {
         std::string cpuArgument =
@@ -2446,6 +2488,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     arguments.emplace_back("-accel");
     arguments.emplace_back(tcgArgument);
+    LOGI("v1.3.0 TCG acceleration: %s", tcgArgument.c_str());
 
     /*
      * Network Part 2:
@@ -2611,7 +2654,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     } else {
         std::string diskDriveArgument =
                 "file=/dev/fdset/1,if=none,id=redboxdisk,format=" +
-                diskFormat;
+                diskFormat + ",cache=writeback,aio=threads";
 
         arguments.emplace_back("-drive");
         arguments.emplace_back(diskDriveArgument);
@@ -2621,11 +2664,12 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             arguments.emplace_back(
                     "virtio-blk-pci,drive=redboxdisk,bootindex=" + std::to_string(diskBootIndex)
             );
+            LOGI("v1.3.0 VirtIO Block fast I/O path: writeback + aio=threads");
         } else {
             arguments.emplace_back(
                     "ide-hd,drive=redboxdisk,bus=ahci.0,unit=0,bootindex=" + std::to_string(diskBootIndex)
             );
-            LOGI("v0.2.2 AHCI compatibility path: SATA port 0 / unit 0");
+            LOGI("v1.3.0 AHCI fast I/O path: SATA port 0 / unit 0 (writeback + aio=threads)");
         }
     }
 
@@ -2636,7 +2680,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     if (qemuSharedDiskFd >= 0) {
         std::string sharedDriveArgument =
                 "file=/dev/fdset/3,if=none,id=redboxshared,format=" +
-                sharedDiskFormat;
+                sharedDiskFormat + ",cache=writeback,aio=threads";
 
         arguments.emplace_back("-drive");
         arguments.emplace_back(sharedDriveArgument);
@@ -2904,6 +2948,12 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     if (useRgeDisplay) {
         startRedBoxRgeCapture();
+    }
+
+    // v1.3.0: Reduce Android timer slack to 50us for lower guest timer latency
+    // and smoother 6/8-core thread wakeups.
+    if (prctl(PR_SET_TIMERSLACK, 50000UL, 0, 0, 0) == 0) {
+        LOGI("v1.3.0 Timer slack reduced to 50us for QEMU thread");
     }
 
     int status =

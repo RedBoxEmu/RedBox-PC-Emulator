@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.runtime.rememberUpdatedState
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -16,10 +17,12 @@ fun VMDisplay(
     refreshRequest: Int = 0,
     preferredFrameRate: Int = 0,
     isRge: Boolean = true,
+    onSurfaceViewReady: (SurfaceView?) -> Unit = {},
     onSurfaceReady: (Surface) -> Unit = {},
     onSurfaceDestroyed: () -> Unit = {}
 ) {
     val currentFrameRate = rememberUpdatedState(preferredFrameRate)
+    val currentOnSurfaceViewReady = rememberUpdatedState(onSurfaceViewReady)
     AndroidView(
         modifier = modifier,
 
@@ -41,6 +44,8 @@ fun VMDisplay(
                 }
             }
 
+            currentOnSurfaceViewReady.value(surfaceView)
+
             surfaceView.apply {
                 holder.addCallback(
                     object : SurfaceHolder.Callback {
@@ -48,6 +53,7 @@ fun VMDisplay(
                         override fun surfaceCreated(
                             holder: SurfaceHolder
                         ) {
+                            currentOnSurfaceViewReady.value(surfaceView)
                             Log.d(
                                 "RedBoxDisplay",
                                 "RedBox display surface created (RGE=$isRge)"
@@ -118,6 +124,7 @@ fun VMDisplay(
                                 "Native display Surface cleared"
                             )
 
+                            currentOnSurfaceViewReady.value(null)
                             onSurfaceDestroyed()
                         }
                     }
@@ -125,6 +132,7 @@ fun VMDisplay(
             }
         },
         update = { surfaceView ->
+            currentOnSurfaceViewReady.value(surfaceView)
             // Apply preference without recreating the SDL Surface.
             val currentSurface = surfaceView.holder.surface
             if (currentSurface.isValid) {

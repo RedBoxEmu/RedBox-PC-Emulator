@@ -13,8 +13,8 @@ android {
         applicationId = "com.rimvydop.redboxpcemulator"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.2.0"
+        versionCode = 17
+        versionName = "1.3.0"
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -82,5 +82,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

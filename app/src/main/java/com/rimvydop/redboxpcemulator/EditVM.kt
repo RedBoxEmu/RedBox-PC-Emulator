@@ -304,7 +304,7 @@ fun EditVMScreen(
             shape = RoundedCornerShape(22.dp),
             containerColor = RedBoxSurfaceElevated,
             title = {
-                Text("Create Virtual Disk", fontWeight = FontWeight.Black, color = Color.White, fontSize = 18.sp)
+                Text("Create Virtual Disk", fontWeight = FontWeight.Black, color = RedBoxTextPrimary, fontSize = 18.sp)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -316,10 +316,10 @@ fun EditVMScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
+                            focusedTextColor = RedBoxTextPrimary,
+                            unfocusedTextColor = RedBoxTextPrimary,
                             focusedBorderColor = RedBoxCrimson,
-                            unfocusedBorderColor = Color(0x33FFFFFF)
+                            unfocusedBorderColor = RedBoxCardBorder
                         )
                     )
 
@@ -333,8 +333,8 @@ fun EditVMScreen(
                                     .weight(1f)
                                     .clickable { newDiskSizeGb = size },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) RedBoxCrimson else Color(0x1AFFFFFF),
-                                border = BorderStroke(1.dp, if (selected) RedBoxCrimson else Color(0x22FFFFFF))
+                                color = if (selected) RedBoxCrimson else RedBoxChipBg,
+                                border = BorderStroke(1.dp, if (selected) RedBoxCrimson else RedBoxChipBorder)
                             ) {
                                 Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                     Text(
@@ -385,7 +385,7 @@ fun EditVMScreen(
             shape = RoundedCornerShape(22.dp),
             containerColor = RedBoxSurfaceElevated,
             title = {
-                Text("Select System Memory", fontWeight = FontWeight.Black, color = Color.White, fontSize = 18.sp)
+                Text("Select System Memory", fontWeight = FontWeight.Black, color = RedBoxTextPrimary, fontSize = 18.sp)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -406,15 +406,15 @@ fun EditVMScreen(
                                             showCustomRamDialog = false
                                         },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) RedBoxCyan else Color(0x1AFFFFFF),
-                                    border = BorderStroke(1.dp, if (selected) RedBoxCyan else Color(0x22FFFFFF))
+                                    color = if (selected) RedBoxCyan else RedBoxChipBg,
+                                    border = BorderStroke(1.dp, if (selected) RedBoxCyan else RedBoxChipBorder)
                                 ) {
                                     Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                         Text(
                                             text = size,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
-                                            color = if (selected) Color(0xFF002229) else Color.White
+                                            color = if (selected) Color.White else RedBoxTextPrimary
                                         )
                                     }
                                 }
@@ -452,7 +452,7 @@ fun EditVMScreen(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 2.sp,
-                                color = Color.White
+                                color = RedBoxTextPrimary
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -477,7 +477,7 @@ fun EditVMScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = RedBoxTextPrimary
                         )
                     }
                 },
@@ -507,7 +507,7 @@ fun EditVMScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding(),
                 color = RedBoxSurface,
-                border = BorderStroke(1.dp, Color(0x1AFFFFFF)),
+                border = BorderStroke(1.dp, RedBoxCardBorder),
                 shadowElevation = 16.dp
             ) {
                 Row(
@@ -522,7 +522,7 @@ fun EditVMScreen(
                             .weight(1f)
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color(0x33FFFFFF))
+                        border = BorderStroke(1.dp, RedBoxCardBorder)
                     ) {
                         Text("CANCEL", color = RedBoxTextSecondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
@@ -562,15 +562,7 @@ fun EditVMScreen(
                 border = BorderStroke(1.dp, RedBoxGlassBorderGradient)
             ) {
                 Box(
-                    modifier = Modifier.background(
-                        Brush.linearGradient(
-                            listOf(
-                                Color(0xFF381017),
-                                Color(0xFF131722),
-                                Color(0xFF0C0F17)
-                            )
-                        )
-                    )
+                    modifier = Modifier.background(RedBoxHeroGradient)
                 ) {
                     Column(Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -579,8 +571,8 @@ fun EditVMScreen(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF191F2C))
-                                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+                                    .background(RedBoxIconBoxBg)
+                                    .border(1.dp, RedBoxCardBorder, RoundedCornerShape(14.dp))
                             ) {
                                 if (osDrawableId != null) {
                                     Image(
@@ -630,12 +622,12 @@ fun EditVMScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color(0x33000000),
-                                unfocusedContainerColor = Color(0x33000000),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
+                                focusedContainerColor = RedBoxSurface.copy(alpha = 0.75f),
+                                unfocusedContainerColor = RedBoxSurface.copy(alpha = 0.6f),
+                                focusedTextColor = RedBoxTextPrimary,
+                                unfocusedTextColor = RedBoxTextPrimary,
                                 focusedBorderColor = RedBoxCrimson,
-                                unfocusedBorderColor = Color(0x33FFFFFF)
+                                unfocusedBorderColor = RedBoxCardBorder
                             )
                         )
 
@@ -645,15 +637,15 @@ fun EditVMScreen(
                         Text("Guest Architecture", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = RedBoxTextSecondary)
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("x86_64", "x86", "ARM64", "ARM").forEach { arch ->
+                            listOf("x86_64", "x86").forEach { arch ->
                                 val isSelected = architecture == arch
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable { architecture = arch },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (isSelected) RedBoxCrimson else Color(0x18FFFFFF),
-                                    border = BorderStroke(1.dp, if (isSelected) RedBoxCrimson else Color(0x22FFFFFF))
+                                    color = if (isSelected) RedBoxCrimson else RedBoxChipBg,
+                                    border = BorderStroke(1.dp, if (isSelected) RedBoxCrimson else RedBoxChipBorder)
                                 ) {
                                     Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                         Text(
@@ -676,7 +668,7 @@ fun EditVMScreen(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = RedBoxSurface,
-                border = BorderStroke(1.dp, Color(0x18FFFFFF)),
+                border = BorderStroke(1.dp, RedBoxCardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -744,7 +736,11 @@ fun EditVMScreen(
                     0 -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         // CPU Cores Quick Selector
                         EditSectionCard(title = "CPU Core Allocation", icon = Icons.Filled.Tune, accent = RedBoxCyan) {
-                            Text("Number of virtual CPU cores allocated to the guest:", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Text(
+                                "Single-socket multi-core topology enabled (6 & 8 cores fully recognized by Windows + auto MTTCG boost):",
+                                fontSize = 11.sp,
+                                color = RedBoxTextSecondary
+                            )
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf("1", "2", "4", "6", "8").forEach { count ->
@@ -757,6 +753,12 @@ fun EditVMScreen(
                                         accent = RedBoxCyan
                                     ) {
                                         cpuCores = countText
+                                        if (count == "6" || count == "8") {
+                                            multiThreadedTcg = true
+                                            if (tcgCache == "128 MB" || tcgCache == "256 MB") {
+                                                tcgCache = "512 MB"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -825,24 +827,30 @@ fun EditVMScreen(
                         }
 
                         // CPU Model & Emulated Chipset
-                        EditSectionCard(title = "Emulated CPU Model", icon = Icons.Filled.Memory, accent = RedBoxCyan) {
+                        EditSectionCard(title = "Emulated CPU Model (N270 & Above)", icon = Icons.Filled.Memory, accent = RedBoxCyan) {
+                            val selectedCpuSpec = RedBoxCpuCatalog.models.firstOrNull { it.id == cpuModel }
+                            Text(
+                                text = selectedCpuSpec?.summary ?: "Selected model: $cpuModel",
+                                fontSize = 11.sp,
+                                color = RedBoxTextSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    listOf("Default", "qemu64", "core2duo"),
-                                    listOf("Nehalem", "SandyBridge", "Haswell"),
-                                    listOf("max")
-                                ).forEach { row ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        row.forEach { model ->
+                                RedBoxCpuCatalog.models.chunked(3).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        row.forEach { spec ->
                                             SelectChip(
-                                                label = model,
-                                                selected = cpuModel == model,
+                                                label = spec.label,
+                                                selected = cpuModel == spec.id,
                                                 modifier = Modifier.weight(1f),
                                                 accent = RedBoxCyan
                                             ) {
-                                                cpuModel = model
+                                                cpuModel = spec.id
                                                 performancePreset = "Custom"
                                             }
+                                        }
+                                        repeat(3 - row.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -906,7 +914,7 @@ fun EditVMScreen(
                                 }
                             )
 
-                            HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 8.dp))
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
 
                             Text("TCG Translation Cache Size:", fontSize = 11.sp, color = RedBoxTextSecondary)
                             Spacer(Modifier.height(6.dp))
@@ -924,7 +932,7 @@ fun EditVMScreen(
                                 }
                             }
 
-                            HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 8.dp))
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
 
                             ToggleRow(
                                 title = "Urgent Thread Priority",
@@ -955,14 +963,14 @@ fun EditVMScreen(
                                         Icon(Icons.Filled.Storage, null, tint = RedBoxAmber, modifier = Modifier.size(24.dp))
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(diskImageName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(diskImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             Text("Attached Hard Drive", color = RedBoxTextSecondary, fontSize = 11.sp)
                                         }
                                         IconButton(onClick = {
                                             diskImage = ""
                                             diskImageName = ""
                                         }) {
-                                            Icon(Icons.Filled.Close, "Eject", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Filled.Close, "Eject", tint = RedBoxTextPrimary, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -985,11 +993,11 @@ fun EditVMScreen(
                                     onClick = { showCreateDiskDialog = true },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0x44FFFFFF))
+                                    border = BorderStroke(1.dp, RedBoxCardBorder)
                                 ) {
-                                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp), tint = RedBoxTextPrimary)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("NEW DISK", fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.White)
+                                    Text("NEW DISK", fontSize = 11.sp, fontWeight = FontWeight.Black, color = RedBoxTextPrimary)
                                 }
                             }
                         }
@@ -1049,14 +1057,14 @@ fun EditVMScreen(
                                         Icon(Icons.Filled.Album, null, tint = RedBoxPurple, modifier = Modifier.size(24.dp))
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(isoImageName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(isoImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             Text("Mounted Optical Disc", color = RedBoxTextSecondary, fontSize = 11.sp)
                                         }
                                         IconButton(onClick = {
                                             isoImage = ""
                                             isoImageName = ""
                                         }) {
-                                            Icon(Icons.Filled.Close, "Eject", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Filled.Close, "Eject", tint = RedBoxTextPrimary, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -1079,9 +1087,9 @@ fun EditVMScreen(
                         EditSectionCard(title = "VirtIO Driver ISO (CD-ROM 2)", icon = Icons.Filled.DeveloperBoard, accent = RedBoxCyan) {
                             if (driverIsoImageName.isNotBlank()) {
                                 Surface(
-                                    color = Color(0x2200E5FF),
+                                    color = RedBoxCyanGlow,
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0x4400E5FF)),
+                                    border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.35f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -1091,14 +1099,14 @@ fun EditVMScreen(
                                         Icon(Icons.Filled.DeveloperBoard, null, tint = RedBoxCyan, modifier = Modifier.size(24.dp))
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(driverIsoImageName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(driverIsoImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             Text("VirtIO Driver Disc", color = RedBoxTextSecondary, fontSize = 11.sp)
                                         }
                                         IconButton(onClick = {
                                             driverIsoImage = ""
                                             driverIsoImageName = ""
                                         }) {
-                                            Icon(Icons.Filled.Close, "Eject", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Filled.Close, "Eject", tint = RedBoxTextPrimary, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -1140,12 +1148,12 @@ fun EditVMScreen(
                                 }
                             }
 
-                            HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 10.dp))
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
 
                             Text("Secondary Hard Disk Image:", fontSize = 11.sp, color = RedBoxTextSecondary)
                             Spacer(Modifier.height(6.dp))
                             if (sharedDiskImageName.isNotBlank()) {
-                                Text(sharedDiskImageName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(sharedDiskImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 Spacer(Modifier.height(6.dp))
                             }
                             Button(
@@ -1193,7 +1201,7 @@ fun EditVMScreen(
                             )
 
                             if (displayAdapter == "VirtIO VGA") {
-                                HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 10.dp))
+                                HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
                                 ToggleRow(
                                     title = "VirGL 3D Hardware Acceleration",
                                     subtitle = "Routes OpenGL guest calls to the host Android GPU via libvirglrenderer",
@@ -1292,7 +1300,7 @@ fun EditVMScreen(
                                 ) { bootPriority = "CD/DVD ISO First" }
                             }
 
-                            HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 10.dp))
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
 
                             Text("Firmware Mode:", fontSize = 11.sp, color = RedBoxTextSecondary)
                             Spacer(Modifier.height(6.dp))
@@ -1365,10 +1373,10 @@ fun EditVMScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
+                                    focusedTextColor = RedBoxTextPrimary,
+                                    unfocusedTextColor = RedBoxTextPrimary,
                                     focusedBorderColor = RedBoxCyan,
-                                    unfocusedBorderColor = Color(0x33FFFFFF)
+                                    unfocusedBorderColor = RedBoxCardBorder
                                 )
                             )
                             Spacer(Modifier.height(4.dp))
@@ -1384,10 +1392,10 @@ fun EditVMScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
+                                    focusedTextColor = RedBoxTextPrimary,
+                                    unfocusedTextColor = RedBoxTextPrimary,
                                     focusedBorderColor = RedBoxCrimson,
-                                    unfocusedBorderColor = Color(0x33FFFFFF)
+                                    unfocusedBorderColor = RedBoxCardBorder
                                 )
                             )
                             if (qemuParams.isNotBlank()) {
@@ -1420,7 +1428,7 @@ private fun EditSectionCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = RedBoxSurface,
-        border = BorderStroke(1.dp, Color(0x18FFFFFF)),
+        border = BorderStroke(1.dp, RedBoxCardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
@@ -1444,7 +1452,7 @@ private fun EditSectionCard(
                     text = title,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Black,
-                    color = Color.White,
+                    color = RedBoxTextPrimary,
                     letterSpacing = 0.5.sp
                 )
             }
@@ -1465,8 +1473,8 @@ private fun SelectChip(
     Surface(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) accent else Color(0x14FFFFFF),
-        border = BorderStroke(1.dp, if (selected) accent else Color(0x1FFFFFFF))
+        color = if (selected) accent else RedBoxChipBg,
+        border = BorderStroke(1.dp, if (selected) accent else RedBoxChipBorder)
     ) {
         Box(
             modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
@@ -1496,7 +1504,7 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White)
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = RedBoxTextPrimary)
             Spacer(Modifier.height(2.dp))
             Text(subtitle, fontSize = 11.sp, color = RedBoxTextSecondary)
         }
@@ -1508,7 +1516,7 @@ private fun ToggleRow(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = RedBoxCrimson,
                 uncheckedThumbColor = RedBoxTextSecondary,
-                uncheckedTrackColor = Color(0x33FFFFFF)
+                uncheckedTrackColor = RedBoxChipBg
             )
         )
     }

@@ -101,7 +101,7 @@ fun CreateVMScreen(
     var performancePreset by remember { mutableStateOf("Balanced") }
     var cpuModel by remember { mutableStateOf("Default") }
     var cpuFlags by remember { mutableStateOf("") }
-    var tcgCache by remember { mutableStateOf("256 MB") }
+    var tcgCache by remember { mutableStateOf("512 MB") }
     var multiThreadedTcg by remember { mutableStateOf(true) }
     var machineType by remember { mutableStateOf("pc") }
     var diskInterface by remember { mutableStateOf("AHCI") }
@@ -127,7 +127,7 @@ fun CreateVMScreen(
     var audioBackend by remember { mutableStateOf("Default") }
     var bootPriority by remember { mutableStateOf("Hard Disk First") }
     var firmwareMode by remember { mutableStateOf("Legacy BIOS") }
-    var highPriority by remember { mutableStateOf(false) }
+    var highPriority by remember { mutableStateOf(true) }
 
     var diskImage by remember { mutableStateOf("") }
     var diskImageName by remember { mutableStateOf("") }
@@ -415,7 +415,7 @@ fun CreateVMScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("CPU Cores", fontWeight = FontWeight.SemiBold)
+                    Text("CPU Cores (1-Socket Multi-Core Optimized)", fontWeight = FontWeight.SemiBold)
                     listOf(
                         listOf("1 core", "2 cores", "4 cores"),
                         listOf("6 cores", "8 cores")
@@ -424,7 +424,15 @@ fun CreateVMScreen(
                             options.forEach { option ->
                                 FilterChip(
                                     selected = cpuCores == option,
-                                    onClick = { cpuCores = option },
+                                    onClick = {
+                                        cpuCores = option
+                                        if (option == "6 cores" || option == "8 cores") {
+                                            multiThreadedTcg = true
+                                            if (tcgCache == "128 MB" || tcgCache == "256 MB") {
+                                                tcgCache = "512 MB"
+                                            }
+                                        }
+                                    },
                                     label = { Text(option) }
                                 )
                             }
@@ -446,17 +454,18 @@ fun CreateVMScreen(
                                     }
                                     "Balanced" -> {
                                         cpuModel = "Default"
-                                        tcgCache = "256 MB"
+                                        tcgCache = "512 MB"
                                         multiThreadedTcg = true
                                         machineType = "pc"
                                     }
                                     "Performance" -> {
-                                        cpuModel = "qemu64"
-                                        cpuCores = "4 cores"
-                                        tcgCache = "512 MB"
+                                        cpuModel = "Haswell"
+                                        cpuCores = "6 cores"
+                                        tcgCache = "1024 MB"
                                         multiThreadedTcg = true
+                                        highPriority = true
                                         machineType = "pc"
-                                        diskInterface = "IDE"
+                                        diskInterface = "AHCI"
                                         displayAdapter = "Standard VGA"
                                     }
                                 }
@@ -465,21 +474,21 @@ fun CreateVMScreen(
                         )
                     }
 
-                    Text("CPU Model", fontWeight = FontWeight.SemiBold)
-                    listOf(
-                        listOf("Default", "qemu64", "core2duo"),
-                        listOf("Nehalem", "SandyBridge", "Haswell"),
-                        listOf("max")
-                    ).forEach { options ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            options.forEach { option ->
+                    Text("CPU Model (Atom N270 & Above)", fontWeight = FontWeight.SemiBold)
+                    RedBoxCpuCatalog.models.chunked(3).forEach { rowModels ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowModels.forEach { spec ->
                                 FilterChip(
-                                    selected = cpuModel == option,
+                                    selected = cpuModel == spec.id,
                                     onClick = {
-                                        cpuModel = option
+                                        cpuModel = spec.id
                                         performancePreset = "Custom"
                                     },
-                                    label = { Text(option) }
+                                    label = { Text(spec.label, fontSize = 11.sp, maxLines = 1) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -515,16 +524,21 @@ fun CreateVMScreen(
                     }
 
                     Text("TCG Cache", fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("128 MB", "256 MB", "512 MB").forEach { option ->
-                            FilterChip(
-                                selected = tcgCache == option,
-                                onClick = {
-                                    tcgCache = option
-                                    performancePreset = "Custom"
-                                },
-                                label = { Text(option) }
-                            )
+                    listOf(
+                        listOf("128 MB", "256 MB", "512 MB"),
+                        listOf("1024 MB", "2048 MB")
+                    ).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { option ->
+                                FilterChip(
+                                    selected = tcgCache == option,
+                                    onClick = {
+                                        tcgCache = option
+                                        performancePreset = "Custom"
+                                    },
+                                    label = { Text(option) }
+                                )
+                            }
                         }
                     }
 
@@ -725,7 +739,7 @@ fun CreateVMScreen(
                     Column {
                         Text(
                             text = "Create your PC",
-                            color = Color.White,
+                            color = RedBoxTextPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 19.sp
                         )
@@ -745,20 +759,20 @@ fun CreateVMScreen(
                         Icon(
                             imageVector = Icons.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = RedBoxTextPrimary
                         )
                     }
                 },
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = background,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White
+                    titleContentColor = RedBoxTextPrimary,
+                    navigationIconContentColor = RedBoxTextPrimary
                 )
             )
         },
         bottomBar = {
             Surface(
-                color = Color(0xFF0D0F13),
+                color = surface,
                 shadowElevation = 12.dp
             ) {
                 Column(
@@ -777,7 +791,7 @@ fun CreateVMScreen(
                                     .weight(1f)
                                     .height(4.dp),
                                 shape = RoundedCornerShape(99.dp),
-                                color = if (index <= createStep) red else Color(0xFF2A2D34)
+                                color = if (index <= createStep) red else RedBoxDivider
                             ) {}
                         }
                     }
@@ -808,8 +822,8 @@ fun CreateVMScreen(
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = red,
                                     contentColor = Color.White,
-                                    disabledContainerColor = Color(0xFF3A2024),
-                                    disabledContentColor = Color(0xFF777177)
+                                    disabledContainerColor = red.copy(alpha = 0.25f),
+                                    disabledContentColor = RedBoxTextMuted
                                 )
                             ) {
                                 Text("Continue  →", fontWeight = FontWeight.Bold)
@@ -863,8 +877,8 @@ fun CreateVMScreen(
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = red,
                                     contentColor = Color.White,
-                                    disabledContainerColor = Color(0xFF3A2024),
-                                    disabledContentColor = Color(0xFF777177)
+                                    disabledContainerColor = red.copy(alpha = 0.25f),
+                                    disabledContentColor = RedBoxTextMuted
                                 )
                             ) {
                                 Text("Create VM", fontWeight = FontWeight.Bold)
@@ -888,7 +902,8 @@ fun CreateVMScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),
-                color = Color(0xFF14151C)
+                color = surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, RedBoxCardBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -900,7 +915,7 @@ fun CreateVMScreen(
                         Spacer(Modifier.width(14.dp))
                         Column {
                             Text("BUILD YOUR MACHINE", color = red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text(stepTitles[createStep], color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(stepTitles[createStep], color = RedBoxTextPrimary, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Step ${createStep + 1} of 4 · RedBox VM Studio", color = secondaryText, fontSize = 12.sp)
                         }
                     }
@@ -908,7 +923,7 @@ fun CreateVMScreen(
                         progress = { (createStep + 1) / 4f },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(9.dp)),
                         color = red,
-                        trackColor = Color(0xFF30313A)
+                        trackColor = RedBoxDivider
                     )
                 }
             }
@@ -945,31 +960,31 @@ fun CreateVMScreen(
                             label = {
                                 Text(
                                     "Virtual machine name",
-                                    color = Color(0xFFB39DDB)
+                                    color = RedBoxTextSecondary
                                 )
                             },
                             placeholder = {
                                 Text(
                                     "My ${selectedOs} PC",
-                                    color = Color(0xFF888B98)
+                                    color = RedBoxTextMuted
                                 )
                             },
                             textStyle = androidx.compose.ui.text.TextStyle(
-                                color = Color.White
+                                color = RedBoxTextPrimary
                             ),
                             singleLine = true,
                             shape = RoundedCornerShape(18.dp),
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                disabledTextColor = Color.White,
-                                cursorColor = Color(0xFFB39DDB),
-                                focusedLabelColor = Color(0xFFB39DDB),
-                                unfocusedLabelColor = Color(0xFF9A9DA8),
-                                focusedBorderColor = Color(0xFFB39DDB),
-                                unfocusedBorderColor = Color(0xFF41434D),
-                                focusedPlaceholderColor = Color(0xFF888B98),
-                                unfocusedPlaceholderColor = Color(0xFF888B98)
+                                focusedTextColor = RedBoxTextPrimary,
+                                unfocusedTextColor = RedBoxTextPrimary,
+                                disabledTextColor = RedBoxTextPrimary,
+                                cursorColor = red,
+                                focusedLabelColor = red,
+                                unfocusedLabelColor = RedBoxTextSecondary,
+                                focusedBorderColor = red,
+                                unfocusedBorderColor = RedBoxCardBorder,
+                                focusedPlaceholderColor = RedBoxTextMuted,
+                                unfocusedPlaceholderColor = RedBoxTextMuted
                             )
                         )
                         Spacer(Modifier.height(12.dp))
@@ -977,7 +992,7 @@ fun CreateVMScreen(
                         Spacer(Modifier.height(6.dp))
                         BoxSelector(architecture, architectureMenu, { architectureMenu = true }, surfaceVariant, red)
                         DropdownMenu(expanded = architectureMenu, onDismissRequest = { architectureMenu = false }) {
-                            listOf("x86_64", "x86", "ARM64", "ARM").forEach { option ->
+                            listOf("x86_64", "x86").forEach { option ->
                                 DropdownMenuItem(text = { Text(option) }, onClick = {
                                     architecture = option
                                     architectureMenu = false
@@ -986,11 +1001,11 @@ fun CreateVMScreen(
                         }
                     }
 
-                    SectionCard("PERFORMANCE LAB", "Tune CPU and memory live. Advanced CPU options are still available.", surface) {
+                    SectionCard("PERFORMANCE LAB", "Tune CPU and memory live. 6 & 8 core multi-core topology + N270+ CPUs supported.", surface) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Computer, contentDescription = null, tint = red)
                             Spacer(Modifier.width(10.dp))
-                            Text("CPU CORES", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text("CPU CORES", color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Text(cpuCores, color = red, fontWeight = FontWeight.Bold)
                         }
                         Slider(
@@ -1004,13 +1019,13 @@ fun CreateVMScreen(
                             steps = 6
                         )
                         OutlinedButton(onClick = { showCpuOptions = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Advanced CPU · $cpuModel · $performancePreset")
+                            Text("Advanced CPU · ${RedBoxCpuCatalog.labelFor(cpuModel)} · $performancePreset")
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Memory, contentDescription = null, tint = red)
                             Spacer(Modifier.width(10.dp))
-                            Text("MEMORY", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text("MEMORY", color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Text(ram, color = red, fontWeight = FontWeight.Bold)
                         }
                         val ramChoices = listOf(128, 256, 384, 512, 640, 768, 1024, 2048, 4096, 6144, 8192)
@@ -1036,8 +1051,8 @@ fun CreateVMScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (machineType == value) red.copy(alpha = .20f) else Color.Transparent,
-                                        contentColor = if (machineType == value) Color.White else secondaryText
+                                        containerColor = if (machineType == value) red.copy(alpha = .18f) else Color.Transparent,
+                                        contentColor = if (machineType == value) red else secondaryText
                                     )
                                 ) { Text(if (machineType == value) "✓ $title" else title) }
                             }
@@ -1237,7 +1252,7 @@ fun CreateVMScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     if (sharedFolderEnabled) "Enabled" else "Disabled",
-                                    color = Color.White,
+                                    color = RedBoxTextPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
@@ -1365,7 +1380,7 @@ fun CreateVMScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (threeDAcceleration && displayAdapter == "VirtIO VGA") "Enabled" else "Disabled",
-                                    color = Color.White,
+                                    color = RedBoxTextPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
@@ -1373,7 +1388,7 @@ fun CreateVMScreen(
                                         "Uses RedBox's existing VirtIO VirGL/GLES path. Guest driver support is still required."
                                     else
                                         "Select VirtIO VGA above to enable this option.",
-                                    color = Color.White.copy(alpha = 0.65f),
+                                    color = RedBoxTextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -1397,7 +1412,7 @@ fun CreateVMScreen(
                             Text(
                                 if (networkEnabled) "Enabled" else "Disabled",
                                 modifier = Modifier.weight(1f),
-                                color = Color.White,
+                                color = RedBoxTextPrimary,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Switch(
@@ -1531,7 +1546,7 @@ fun CreateVMScreen(
                             label = { Text("Custom date") },
                             placeholder = { Text("YYYY-MM-DD", color = secondaryText) },
                             singleLine = true,
-                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White)
+                            textStyle = androidx.compose.ui.text.TextStyle(color = RedBoxTextPrimary)
                         )
                     }
 
@@ -1547,19 +1562,20 @@ fun CreateVMScreen(
                             placeholder = { Text("-rtc base=localtime", color = secondaryText) },
                             minLines = 3,
                             maxLines = 6,
-                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White)
+                            textStyle = androidx.compose.ui.text.TextStyle(color = RedBoxTextPrimary)
                         )
                     }
 
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
-                        color = Color(0xFF101218)
+                        color = surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, RedBoxCardBorder)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 "Ready to create",
-                                color = Color.White,
+                                color = RedBoxTextPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
@@ -1609,7 +1625,7 @@ private fun SectionCard(
         ) {
             Text(
                 text = title,
-                color = Color.White,
+                color = RedBoxTextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1618,7 +1634,7 @@ private fun SectionCard(
 
             Text(
                 text = subtitle,
-                color = Color(0xFF969BA5),
+                color = RedBoxTextSecondary,
                 fontSize = 12.sp
             )
 
@@ -1654,7 +1670,7 @@ private fun BoxSelector(
         ) {
             Text(
                 text = value,
-                color = Color.White,
+                color = RedBoxTextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -1693,7 +1709,7 @@ private fun FileSection(
                 Surface(
                     modifier = Modifier.size(40.dp),
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF1B1E26)
+                    color = RedBoxIconBoxBg
                 ) {
                     BoxedFileIcon(accent = accent)
                 }
@@ -1705,14 +1721,14 @@ private fun FileSection(
                 ) {
                     Text(
                         text = title,
-                        color = Color.White,
+                        color = RedBoxTextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
 
                     Text(
                         text = description,
-                        color = Color(0xFF969BA5),
+                        color = RedBoxTextSecondary,
                         fontSize = 12.sp
                     )
                 }
@@ -1743,12 +1759,12 @@ private fun FileSection(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF1A1D24)
+                    color = RedBoxChipBg
                 ) {
                     Text(
                         text = "✓  $fileName",
                         modifier = Modifier.padding(12.dp),
-                        color = Color(0xFFB9BEC8),
+                        color = RedBoxTextPrimary,
                         fontSize = 12.sp
                     )
                 }
@@ -1780,12 +1796,12 @@ private fun RedBoxOsTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val color = if (selected) accent else Color(0xFF22252D)
+    val borderColor = if (selected) accent else RedBoxCardBorder
     Surface(
         modifier = modifier.height(90.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(22.dp),
-        color = if (selected) Color(0xFF3B171F) else Color(0xFF15171D),
-        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, color)
+        color = if (selected) accent.copy(alpha = 0.14f) else RedBoxSurface,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, borderColor)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -1810,12 +1826,12 @@ private fun RedBoxOsTile(
                 else -> Icon(
                     imageVector = Icons.Filled.Storage,
                     contentDescription = "Other operating system",
-                    tint = if (selected) accent else Color(0xFF9EA3AD),
+                    tint = if (selected) accent else RedBoxTextSecondary,
                     modifier = Modifier.size(30.dp)
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(name, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (selected) Icon(Icons.Filled.CheckCircle, null, tint = accent, modifier = Modifier.size(16.dp))
             }
         }

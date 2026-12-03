@@ -127,6 +127,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import com.rimvydop.redboxpcemulator.ui.theme.*
 import org.json.JSONArray
 import org.json.JSONObject
 import com.android.billingclient.api.BillingClient
@@ -140,7 +141,7 @@ import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.PendingPurchasesParams
 
-private object RedBoxSupportLog {
+internal object RedBoxSupportLog {
     private const val MAX_ENTRIES = 250
     private val entries = mutableListOf<String>()
 
@@ -180,7 +181,7 @@ private object RedBoxSupportLog {
 
         return buildString {
             appendLine("RedBox PC Emulator Support Log")
-            appendLine("App version: 1.2.0")
+            appendLine("App version: 1.3.0")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
@@ -1604,7 +1605,7 @@ class MainActivity : SDLActivity() {
 
         val qemuStatus = nativeQemuStatus()
         Log.d("RedBoxQEMU", qemuStatus)
-        RedBoxSupportLog.add("RedBox 1.2.0 started; native QEMU status: $qemuStatus")
+        RedBoxSupportLog.add("RedBox 1.3.0 started; native QEMU status: $qemuStatus")
 
         // Stage 5B: load/migrate first, then expose the complete VM library.
         loadSavedVM()
@@ -1940,8 +1941,8 @@ fun RedBoxApp(
         }
     }
 
-    fun updateSelectedVMMedia(updatedVM: VMModel, action: String) {
-        if (selectedVMIndex !in savedVMs.indices || isVMRunning) {
+    fun updateSelectedVMMedia(updatedVM: VMModel, action: String, allowWhileRunning: Boolean = false) {
+        if (selectedVMIndex !in savedVMs.indices || (isVMRunning && !allowWhileRunning)) {
             return
         }
 
@@ -1952,20 +1953,28 @@ fun RedBoxApp(
 
         RedBoxSupportLog.add("$action for VM '${updatedVM.name}'")
         Log.d("RedBoxStorage", "$action: ${updatedVM.name}")
+        if (isVMRunning) {
+            Toast.makeText(
+                context,
+                "$action — restart VM to apply the new disc",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     val primaryIsoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
-        if (uri != null && vm != null && !isVMRunning) {
+        if (uri != null && vm != null) {
             persistSelectedDocumentUri(uri)
             updateSelectedVMMedia(
                 vm.copy(
                     isoImage = uri.toString(),
                     isoImageName = mediaDisplayName(uri)
                 ),
-                "Primary ISO changed"
+                "Primary ISO changed",
+                allowWhileRunning = true
             )
         }
     }
@@ -1974,14 +1983,15 @@ fun RedBoxApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
-        if (uri != null && vm != null && !isVMRunning) {
+        if (uri != null && vm != null) {
             persistSelectedDocumentUri(uri)
             updateSelectedVMMedia(
                 vm.copy(
                     driverIsoImage = uri.toString(),
                     driverIsoImageName = mediaDisplayName(uri)
                 ),
-                "Driver ISO changed"
+                "Driver ISO changed",
+                allowWhileRunning = true
             )
         }
     }
@@ -1990,8 +2000,28 @@ fun RedBoxApp(
         mutableStateOf("")
     }
 
+    val themePreferences = remember(context) {
+        context.getSharedPreferences("redbox_theme_prefs", Context.MODE_PRIVATE)
+    }
+
     var darkTheme by rememberSaveable {
-        mutableStateOf(true)
+        mutableStateOf(themePreferences.getBoolean("dark_theme", true))
+    }
+
+    var themePackId by rememberSaveable {
+        mutableStateOf(themePreferences.getString("theme_pack", RedBoxThemePack.DEFAULT.id) ?: RedBoxThemePack.DEFAULT.id)
+    }
+
+    val activeThemePack = RedBoxThemePack.fromId(themePackId)
+
+    fun setDarkThemePreference(enabled: Boolean) {
+        darkTheme = enabled
+        themePreferences.edit().putBoolean("dark_theme", enabled).apply()
+    }
+
+    fun setThemePackPreference(pack: RedBoxThemePack) {
+        themePackId = pack.id
+        themePreferences.edit().putString("theme_pack", pack.id).apply()
     }
 
     /*
@@ -2042,64 +2072,94 @@ fun RedBoxApp(
     }
 
     if (showCreateVM) {
-        CreateVMScreen(
-            onBack = {
-                showCreateVM = false
-            },
-            onVMCreated = { vm ->
-                val updatedLibrary = savedVMs + vm
-                savedVMs = updatedLibrary
-                rememberSelectedVM(updatedLibrary.lastIndex)
-                onVMLibrarySaved(updatedLibrary)
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+            CreateVMScreen(
+                onBack = {
+                    showCreateVM = false
+                },
+                onVMCreated = { vm ->
+                    val updatedLibrary = savedVMs + vm
+                    savedVMs = updatedLibrary
+                    rememberSelectedVM(updatedLibrary.lastIndex)
+                    onVMLibrarySaved(updatedLibrary)
 
-                isVMRunning = false
-                runningVMIndex = -1
-                qemuRuntimeStatus = ""
-                showCreateVM = false
-                selectedTab = 1
+                    isVMRunning = false
+                    runningVMIndex = -1
+                    qemuRuntimeStatus = ""
+                    showCreateVM = false
+                    selectedTab = 1
 
-                Log.d(
-                    "RedBoxStorage",
-                    "VM added to library: ${vm.name}; total=${updatedLibrary.size}"
-                )
-            }
-        )
+                    Log.d(
+                        "RedBoxStorage",
+                        "VM added to library: ${vm.name}; total=${updatedLibrary.size}"
+                    )
+                }
+            )
+        }
         return
     }
 
     if (showEditVM && selectedVM != null) {
-        EditVMScreen(
-            vm = selectedVM,
-            onBack = {
-                showEditVM = false
-                showVMDetails = true
-            },
-            onSave = { updatedVM ->
-                if (selectedVMIndex in savedVMs.indices) {
-                    val updatedLibrary = savedVMs.toMutableList()
-                    updatedLibrary[selectedVMIndex] = updatedVM
-                    savedVMs = updatedLibrary
-                    onVMLibrarySaved(updatedLibrary)
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+            EditVMScreen(
+                vm = selectedVM,
+                onBack = {
+                    showEditVM = false
+                    showVMDetails = true
+                },
+                onSave = { updatedVM ->
+                    if (selectedVMIndex in savedVMs.indices) {
+                        val updatedLibrary = savedVMs.toMutableList()
+                        updatedLibrary[selectedVMIndex] = updatedVM
+                        savedVMs = updatedLibrary
+                        onVMLibrarySaved(updatedLibrary)
+                    }
+
+                    isVMRunning = false
+                    runningVMIndex = -1
+                    qemuRuntimeStatus = ""
+                    showEditVM = false
+                    showVMDetails = true
+
+                    Log.d(
+                        "RedBoxStorage",
+                        "VM edited and saved: ${updatedVM.name}, RAM=${updatedVM.ram}, CPU=${updatedVM.cpuCores}"
+                    )
                 }
-
-                isVMRunning = false
-                runningVMIndex = -1
-                qemuRuntimeStatus = ""
-                showEditVM = false
-                showVMDetails = true
-
-                Log.d(
-                    "RedBoxStorage",
-                    "VM edited and saved: ${updatedVM.name}, RAM=${updatedVM.ram}, CPU=${updatedVM.cpuCores}"
-                )
-            }
-        )
+            )
+        }
         return
     }
 
     if (showVMScreen && selectedVM != null) {
         VMScreen(
             vm = selectedVM,
+            darkTheme = darkTheme,
+            themePack = activeThemePack,
+            onChangePrimaryIso = {
+                primaryIsoPicker.launch(arrayOf("application/x-iso9660-image", "application/octet-stream", "*/*"))
+            },
+            onEjectPrimaryIso = {
+                if (selectedVM.isoImage.isNotBlank()) {
+                    updateSelectedVMMedia(
+                        selectedVM.copy(isoImage = "", isoImageName = ""),
+                        "Primary ISO ejected",
+                        allowWhileRunning = true
+                    )
+                }
+            },
+            onChangeDriverIso = {
+                driverIsoQuickPicker.launch(arrayOf("application/x-iso9660-image", "application/octet-stream", "*/*"))
+            },
+            onEjectDriverIso = {
+                if (selectedVM.driverIsoImage.isNotBlank()) {
+                    updateSelectedVMMedia(
+                        selectedVM.copy(driverIsoImage = "", driverIsoImageName = ""),
+                        "Driver ISO ejected",
+                        allowWhileRunning = true
+                    )
+                }
+            },
             onStop = {
                 qemuRuntimeStatus = "Stopping QEMU..."
                 val stopRequested = onStopQemu()
@@ -2120,6 +2180,7 @@ fun RedBoxApp(
     }
 
     if (showVMDetails && selectedVM != null) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
         VMDetailsScreen(
             vm = selectedVM,
             isRunning =
@@ -2387,16 +2448,17 @@ fun RedBoxApp(
                 }
             )
         }
+        }
 
         return
     }
 
     if (showFirstSetup) {
-        RedBoxMaterialTheme(darkTheme = darkTheme) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
             RedBoxFirstTimeSetup(
                 initialName = profileName,
                 darkTheme = darkTheme,
-                onThemeChanged = { darkTheme = it },
+                onThemeChanged = { setDarkThemePreference(it) },
                 onFinish = { chosenName ->
                     val safeName = chosenName.trim().take(32).ifEmpty { "User" }
                     profileName = safeName
@@ -2410,7 +2472,7 @@ fun RedBoxApp(
     }
 
     if (showWelcomeScreen) {
-        RedBoxMaterialTheme(darkTheme = darkTheme) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
             RedBoxWelcomeScreen(
                 profileName = profileName,
                 profileAvatarUri = profileAvatarUri
@@ -2419,7 +2481,7 @@ fun RedBoxApp(
         return
     }
 
-    RedBoxMaterialTheme(darkTheme = darkTheme) {
+    RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
         Scaffold(
             containerColor =
                 MaterialTheme.colorScheme.background,
@@ -2478,8 +2540,9 @@ fun RedBoxApp(
                     }
                 )
 
-                2 -> RedBoxVmsShopScreen(
-                    modifier = Modifier.padding(innerPadding)
+                2 -> RedBoxVmsMarketplaceScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    profileName = profileName
                 )
 
                 3 -> RedBoxFilesMaterial(
@@ -2493,7 +2556,11 @@ fun RedBoxApp(
                     modifier = Modifier.padding(innerPadding),
                     darkTheme = darkTheme,
                     onDarkThemeChanged = {
-                        darkTheme = it
+                        setDarkThemePreference(it)
+                    },
+                    themePack = activeThemePack,
+                    onThemePackChanged = {
+                        setThemePackPreference(it)
                     },
                     profileName = profileName,
                     profileAvatarUri = profileAvatarUri,
@@ -2627,39 +2694,12 @@ private fun RedBoxWelcomeScreen(
 @Composable
 fun RedBoxMaterialTheme(
     darkTheme: Boolean,
+    themePack: RedBoxThemePack = RedBoxThemePack.DEFAULT,
     content: @Composable () -> Unit
 ) {
-    val darkColors = darkColorScheme(
-        primary = Color(0xFFFF3345),
-        onPrimary = Color.White,
-        primaryContainer = Color(0xFF5A111A),
-        onPrimaryContainer = Color(0xFFFFDAD9),
-        secondary = Color(0xFFBFC6D1),
-        background = Color(0xFF07090C),
-        surface = Color(0xFF101318),
-        surfaceVariant = Color(0xFF1A1E24),
-        onBackground = Color.White,
-        onSurface = Color.White,
-        onSurfaceVariant = Color(0xFFC2C7D0)
-    )
-
-    val lightColors = lightColorScheme(
-        primary = Color(0xFFD7192B),
-        onPrimary = Color.White,
-        primaryContainer = Color(0xFFFFDADC),
-        onPrimaryContainer = Color(0xFF4A0710),
-        background = Color(0xFFF7F7F9),
-        surface = Color.White,
-        surfaceVariant = Color(0xFFE9E9EE),
-        onBackground = Color(0xFF15161A),
-        onSurface = Color(0xFF15161A),
-        onSurfaceVariant = Color(0xFF555862)
-    )
-
-    MaterialTheme(
-        colorScheme =
-            if (darkTheme) darkColors else lightColors,
-        typography = Typography(),
+    RedBoxPCEmulatorTheme(
+        darkTheme = darkTheme,
+        themePack = themePack,
         content = content
     )
 }
@@ -2669,11 +2709,11 @@ private fun RedBoxBottomBar(
     selectedTab: Int,
     onSelected: (Int) -> Unit
 ) {
-    val labels = listOf("Home", "VMs", "VMs Shop", "Files", "Settings")
+    val labels = listOf("Home", "VMs", "Market", "Files", "Settings")
     val icons = listOf(
         Icons.Filled.Home,
         Icons.Filled.List,
-        Icons.Filled.ShoppingCart,
+        Icons.Filled.Storefront,
         Icons.Filled.Menu,
         Icons.Filled.Settings
     )
@@ -2688,18 +2728,12 @@ private fun RedBoxBottomBar(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = Color(0xF210141D),
-            tonalElevation = 10.dp,
-            shadowElevation = 16.dp,
+            color = RedBoxBottomBarBg,
+            tonalElevation = if (RedBoxIsDark) 10.dp else 4.dp,
+            shadowElevation = if (RedBoxIsDark) 16.dp else 8.dp,
             border = BorderStroke(
                 1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        Color(0x55FF2A42),
-                        Color(0x1AFFFFFF),
-                        Color(0x2A2979FF)
-                    )
-                )
+                RedBoxGlassBorderGradient
             )
         ) {
             Row(
@@ -2741,11 +2775,11 @@ private fun RedBoxBottomBar(
                             if (index == 2) {
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFFFF2A42),
-                                    modifier = Modifier.offset(x = 10.dp, y = (-4).dp)
+                                    color = Color(0xFF01875F),
+                                    modifier = Modifier.offset(x = 9.dp, y = (-4).dp)
                                 ) {
                                     Text(
-                                        text = "SOON",
+                                        text = "NEW",
                                         fontSize = 7.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White,
@@ -4051,7 +4085,7 @@ private fun FileCategoryCard(
     title: String,
     subtitle: String,
     icon: ImageVector,
-    iconTint: Color = Color(0xFFE50914)
+    iconTint: Color = MaterialTheme.colorScheme.primary
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -4166,6 +4200,8 @@ private fun RedBoxSettingsMaterial(
     modifier: Modifier,
     darkTheme: Boolean,
     onDarkThemeChanged: (Boolean) -> Unit,
+    themePack: RedBoxThemePack,
+    onThemePackChanged: (RedBoxThemePack) -> Unit,
     profileName: String,
     profileAvatarUri: String,
     onDonate: () -> Unit,
@@ -4360,7 +4396,7 @@ private fun RedBoxSettingsMaterial(
             title = { Text("About RedBox") },
             text = {
                 Text(
-                    "RedBox PC Emulator\nVersion 1.2.0\n\n" +
+                    "RedBox PC Emulator\nVersion 1.3.0\n\n" +
                             "A QEMU-based PC emulator for Android.\n\n" +
                             "Run. Explore. Create."
                 )
@@ -4376,43 +4412,31 @@ private fun RedBoxSettingsMaterial(
     if (showWhatsNewDialog) {
         AlertDialog(
             onDismissRequest = { showWhatsNewDialog = false },
-            title = { Text("What's New in v1.2.0") },
+            title = { Text("What's New in v1.3.0") },
             text = {
                 Column(
                     modifier = Modifier
                         .height(440.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Text("Version 1.2.0 \u2014 RGE Graphics Engine, Guest Internet Fix, VMs Shop & Telemetry", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Welcome to RedBox 1.2.0! A breakthrough update introducing our custom native graphics engine, fully restored guest internet connectivity, VMs Shop marketplace preview, and gaming telemetry.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Version 1.3.0 \u2014 RedBox VMs Marketplace, Theme Pack 1, Customizable Toolbar & Speed Boost", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Welcome to RedBox 1.3.0! Packed with our new Play Store-inspired VMs Marketplace, fully customizable VM toolbar, multi-core speed upgrades, Theme Pack 1, and completely fixed Light Mode.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("\uD83C\uDF10 Working Guest Network & Internet Access", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Resolved guest network connectivity and DNS failures on Android. Injected dynamic SLIRP DNS interceptor routed to active host name servers (with 8.8.8.8 and 1.1.1.1 fallbacks), explicit DHCP subnet configuration, and expanded network adapters (VirtIO Network, NE2000, Realtek RTL8139, Intel E1000, Intel E1000E, AMD PCnet).", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDED2 RedBox VMs Marketplace (Live!)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Browse and download guest VirtIO drivers, retro games (Freedoom, OpenTTD, Chocolate Doom, SuperTux), classic Firefox releases (2.0, 3.6, 52 ESR, 115 ESR), and essential PC utilities with download counters, user reviews, and one-tap Shared Folder transfer.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83D\uDE80 RGE (RedBox Graphics Engine) [Experimental/Beta]", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("New pure native graphics engine running QEMU with zero SDL display overhead ('-display none'). Synchronizes directly with QEMU's event loop via Bottom Halves and native timers, rendering asynchronously through ARM NEON SIMD vector conversion and ANativeWindow direct hardware blit for ultra-low latency.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDEE0\uFE0F Customizable VM Toolbar + CD-ROM, Logs & Screenshots", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Reorder or hide any running VM toolbar button to fit your workflow, plus brand-new CD-ROM drive switching, live QEMU/RGE log viewer, and instant PNG screenshots saved to Pictures/RedBox Screenshots.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83D\uDED2 VMs Shop in Navigation Bar [Coming Soon]", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("New VMs Shop tab added to the main navigation bar! Soon you will be able to browse, download, and launch curated, pre-installed Windows, Linux, and retro DOS virtual machine operating systems with a single tap.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\u26A1 VM Speed, 6 & 8 Core Optimization & New CPUs (N270+)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Single-socket multi-core topology (-smp cpus=N,sockets=1,cores=N,threads=1) unlocks all 6 and 8 cores inside Windows, paired with automatic MTTCG cache scaling, writeback/threaded disk I/O across AHCI & VirtIO, and 20+ CPUs from Intel Atom N270 through Skylake, Sapphire Rapids, and AMD EPYC Genoa.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\u26A1 Turbocharged Performance Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Upgraded default TCG translation cache to 512 MB and elevated QEMU CPU scheduling priority (Thread Priority Urgent Display), providing smoother emulation and faster guest execution.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83C\uDFAE On-Screen Touch Gamepad & Keyboard", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("New dedicated gaming overlay featuring responsive D-Pad directions, classic action buttons (A/Enter, B/Space, X/Esc, Y/Tab), and quick modifiers (Ctrl, Alt, Shift, F1, F5, F12) hooked directly to QEMU key events.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83D\uDCCA Live Performance Telemetry HUD", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Translucent floating HUD overlay tracking real-time rendering FPS, vCPU core allocations, guest RAM, TCG engine status, and display driver in real-time.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83D\uDD27 Quick-Access Viewport Toolbar", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Instant single-tap toggles for Gamepad ('Pad') and Telemetry ('HUD') directly from the running VM toolbar and control deck.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83C\uDFA8 Theme Pack 1 & Full Light Mode Fix", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Personalize RedBox with Theme Pack 1: Winter, Halloween, Autumn, and Summer — each supporting both Dark Mode and crisp, fully fixed Light Mode across every screen.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
             },
             confirmButton = {
@@ -4494,7 +4518,7 @@ private fun RedBoxSettingsMaterial(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.2.0 Support Log")
+                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.3.0 Support Log")
                             putExtra(Intent.EXTRA_TEXT, report)
                         }
                         context.startActivity(
@@ -4582,8 +4606,8 @@ private fun RedBoxSettingsMaterial(
     }
 
     val installedVersion = remember(context.packageName) {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.0" }
-        catch (_: Exception) { "1.2.0" }
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.3.0" }
+        catch (_: Exception) { "1.3.0" }
     }
     var selectedCategory by rememberSaveable { mutableStateOf("Personal") }
     val categories = listOf("Personal", "App & tools", "Community")
@@ -4658,8 +4682,8 @@ private fun RedBoxSettingsMaterial(
                         SettingsCard {
                             SettingsRow(
                                 icon = Icons.Default.DarkMode,
-                                title = "Appearance",
-                                subtitle = if (darkTheme) "Dark mode enabled" else "Light mode enabled",
+                                title = "Dark mode",
+                                subtitle = if (darkTheme) "Dark mode active across RedBox" else "Light mode active across RedBox",
                                 trailing = { Switch(checked = darkTheme, onCheckedChange = onDarkThemeChanged) },
                                 onClick = { onDarkThemeChanged(!darkTheme) }
                             )
@@ -4670,6 +4694,134 @@ private fun RedBoxSettingsMaterial(
                                 subtitle = "Change your display name and photo",
                                 onClick = { profileNameDraft = profileName; showProfileDialog = true }
                             )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        SettingsCard {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        modifier = Modifier.size(34.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Palette,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "UI Theme — Theme Pack 1",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = RedBoxTextPrimary
+                                        )
+                                        Text(
+                                            text = "Winter, Halloween, Autumn & Summer (Dark & Light)",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RedBoxThemePack.entries.forEach { pack ->
+                                        val isSelected = themePack == pack
+                                        val swatchBg = if (darkTheme) pack.previewBgDark else pack.previewBgLight
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onThemePackChanged(pack) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isSelected) pack.previewPrimary.copy(alpha = 0.14f) else RedBoxSurfaceElevated,
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.5.dp else 1.dp,
+                                                color = if (isSelected) pack.previewPrimary else RedBoxCardBorder
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                // Live dual-swatch preview tile
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(RoundedCornerShape(11.dp))
+                                                        .background(swatchBg),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(12.dp)
+                                                                .clip(CircleShape)
+                                                                .background(pack.previewPrimary)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(12.dp)
+                                                                .clip(CircleShape)
+                                                                .background(pack.previewSecondary)
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(Modifier.width(12.dp))
+
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = pack.displayName,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp,
+                                                            color = RedBoxTextPrimary
+                                                        )
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = pack.previewPrimary.copy(alpha = 0.18f)
+                                                        ) {
+                                                            Text(
+                                                                text = pack.badge,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = pack.previewPrimary
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = pack.subtitle,
+                                                        fontSize = 11.sp,
+                                                        color = RedBoxTextSecondary
+                                                    )
+                                                }
+
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.CheckCircle,
+                                                        contentDescription = "Selected",
+                                                        tint = pack.previewPrimary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     "App & tools" -> {
@@ -4793,7 +4945,7 @@ private fun SettingsCard(
 @Composable
 private fun SettingsRow(
     icon: ImageVector,
-    iconTint: Color = Color(0xFFE50914),
+    iconTint: Color = MaterialTheme.colorScheme.primary,
     title: String,
     subtitle: String,
     trailing: (@Composable () -> Unit)? = null,

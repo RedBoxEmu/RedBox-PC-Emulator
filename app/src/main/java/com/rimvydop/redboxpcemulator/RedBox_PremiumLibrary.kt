@@ -105,7 +105,7 @@ fun RedBoxPremiumLibrary(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF151922))
+                        .background(RedBoxIconBoxBg)
                         .padding(5.dp)
                 ) {
                     Image(
@@ -125,7 +125,7 @@ fun RedBoxPremiumLibrary(
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 2.sp,
-                            color = Color.White
+                            color = RedBoxTextPrimary
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -179,15 +179,7 @@ fun RedBoxPremiumLibrary(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
-                        modifier = Modifier.background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF381018),
-                                    Color(0xFF141924),
-                                    Color(0xFF0C0F17)
-                                )
-                            )
-                        )
+                        modifier = Modifier.background(RedBoxHeroGradient)
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Row(
@@ -234,7 +226,7 @@ fun RedBoxPremiumLibrary(
                             Text(
                                 text = "${savedVMs.size} Virtual PC${if (savedVMs.size == 1) "" else "s"}",
                                 fontSize = 24.sp,
-                                color = Color.White,
+                                color = RedBoxTextPrimary,
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = (-0.5).sp
                             )
@@ -282,9 +274,9 @@ fun RedBoxPremiumLibrary(
                     focusedContainerColor = RedBoxSurface,
                     unfocusedContainerColor = RedBoxSurface,
                     focusedBorderColor = RedBoxCrimson,
-                    unfocusedBorderColor = Color(0x24FFFFFF),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
+                    unfocusedBorderColor = RedBoxCardBorder,
+                    focusedTextColor = RedBoxTextPrimary,
+                    unfocusedTextColor = RedBoxTextPrimary
                 )
             )
         }
@@ -305,7 +297,7 @@ fun RedBoxPremiumLibrary(
                         color = if (isSelected) RedBoxCrimson else RedBoxSurface,
                         border = BorderStroke(
                             1.dp,
-                            if (isSelected) RedBoxCrimson else Color(0x1FFFFFFF)
+                            if (isSelected) RedBoxCrimson else RedBoxCardBorder
                         )
                     ) {
                         Text(
@@ -328,7 +320,7 @@ fun RedBoxPremiumLibrary(
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = RedBoxSurface,
-                    border = BorderStroke(1.dp, Color(0x1FFFFFFF)),
+                    border = BorderStroke(1.dp, RedBoxCardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -358,7 +350,7 @@ fun RedBoxPremiumLibrary(
                             text = if (savedVMs.isEmpty()) "No Virtual PCs Found" else "No Matching Profiles",
                             fontWeight = FontWeight.Black,
                             fontSize = 17.sp,
-                            color = Color.White
+                            color = RedBoxTextPrimary
                         )
 
                         Spacer(Modifier.height(6.dp))
@@ -411,9 +403,9 @@ fun RedBoxPremiumLibrary(
                     color = RedBoxSurface,
                     border = BorderStroke(
                         1.dp,
-                        if (running) RedBoxStatusOnline.copy(alpha = 0.4f) else Color(0x1AFFFFFF)
+                        if (running) RedBoxStatusOnline.copy(alpha = 0.4f) else RedBoxCardBorder
                     ),
-                    shadowElevation = 8.dp
+                    shadowElevation = if (RedBoxIsDark) 8.dp else 3.dp
                 ) {
                     Column(Modifier.padding(18.dp)) {
                         // Header row of VM card
@@ -427,8 +419,8 @@ fun RedBoxPremiumLibrary(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF161B26))
-                                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                                    .background(RedBoxIconBoxBg)
+                                    .border(1.dp, RedBoxCardBorder, RoundedCornerShape(14.dp))
                             ) {
                                 if (osDrawableId != null) {
                                     Image(
@@ -454,7 +446,7 @@ fun RedBoxPremiumLibrary(
                                     text = vm.name,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color.White,
+                                    color = RedBoxTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -469,7 +461,7 @@ fun RedBoxPremiumLibrary(
 
                             // Running / Standby Pill
                             Surface(
-                                color = if (running) RedBoxStatusOnline.copy(alpha = 0.18f) else Color(0x22FFFFFF),
+                                color = if (running) RedBoxStatusOnline.copy(alpha = 0.18f) else RedBoxChipBg,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Row(
@@ -528,7 +520,7 @@ fun RedBoxPremiumLibrary(
 
                         Spacer(Modifier.height(14.dp))
 
-                        HorizontalDivider(color = Color(0x18FFFFFF))
+                        HorizontalDivider(color = RedBoxDivider)
 
                         Spacer(Modifier.height(10.dp))
 
@@ -582,9 +574,9 @@ private fun LibraryChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
     Surface(
-        color = Color(0x1FFFFFFF),
+        color = RedBoxChipBg,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, Color(0x14FFFFFF))
+        border = BorderStroke(1.dp, RedBoxChipBorder)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -601,7 +593,7 @@ private fun LibraryChip(
                 text = label,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White
+                color = RedBoxTextPrimary
             )
         }
     }

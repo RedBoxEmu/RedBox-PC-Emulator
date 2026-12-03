@@ -90,7 +90,7 @@ fun RedBoxNextHome(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF151922))
+                    .background(RedBoxIconBoxBg)
                     .padding(6.dp)
             ) {
                 Image(
@@ -110,7 +110,7 @@ fun RedBoxNextHome(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = 2.5.sp,
-                        color = Color.White
+                        color = RedBoxTextPrimary
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -127,7 +127,7 @@ fun RedBoxNextHome(
                         border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
                     ) {
                         Text(
-                            text = "v1.2.0",
+                            text = "v1.3.0",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -147,11 +147,11 @@ fun RedBoxNextHome(
 
             // Engine status indicator pill
             Surface(
-                color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.15f) else Color(0xFF151922),
+                color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.15f) else RedBoxIconBoxBg,
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(
                     1.dp,
-                    if (isRunning) RedBoxStatusOnline.copy(alpha = 0.5f) else Color(0x22FFFFFF)
+                    if (isRunning) RedBoxStatusOnline.copy(alpha = 0.5f) else RedBoxCardBorder
                 )
             ) {
                 Row(
@@ -202,7 +202,7 @@ fun RedBoxNextHome(
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-0.5).sp,
-                    color = Color.White
+                    color = RedBoxTextPrimary
                 )
                 Text(
                     text = "Native x86_64 virtualization powered by QEMU JIT.",
@@ -223,18 +223,11 @@ fun RedBoxNextHome(
             shape = RoundedCornerShape(26.dp),
             color = RedBoxSurface,
             border = BorderStroke(1.dp, RedBoxGlassBorderGradient),
-            shadowElevation = 16.dp
+            shadowElevation = if (RedBoxIsDark) 16.dp else 6.dp
         ) {
             Box(
                 modifier = Modifier.background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            if (isRunning) Color(0xFF0F2B1F) else Color(0xFF381017),
-                            Color(0xFF131722),
-                            Color(0xFF0A0D13)
-                        ),
-                        radius = 900f
-                    )
+                    if (isRunning) RedBoxHeroRunningGradient else RedBoxHeroRadialGradient
                 )
             ) {
                 Column(Modifier.padding(22.dp)) {
@@ -249,8 +242,8 @@ fun RedBoxNextHome(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0x33FFFFFF))
-                                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+                                .background(RedBoxChipBg)
+                                .border(1.dp, RedBoxChipBorder, RoundedCornerShape(14.dp))
                         ) {
                             val vmNameLower = createdVM?.name?.lowercase().orEmpty()
                             val osDrawableId = when {
@@ -297,11 +290,11 @@ fun RedBoxNextHome(
 
                         // Status pill in hero
                         Surface(
-                            color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.18f) else Color(0x33FFFFFF),
+                            color = if (isRunning) RedBoxStatusOnline.copy(alpha = 0.18f) else RedBoxChipBg,
                             shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (isRunning) RedBoxStatusOnline.copy(alpha = 0.4f) else Color(0x22FFFFFF)
+                                if (isRunning) RedBoxStatusOnline.copy(alpha = 0.4f) else RedBoxChipBorder
                             )
                         ) {
                             Text(
@@ -309,7 +302,7 @@ fun RedBoxNextHome(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isRunning) RedBoxStatusOnline else Color(0xFFC7D2E5)
+                                color = if (isRunning) RedBoxStatusOnline else RedBoxTextSecondary
                             )
                         }
                     }
@@ -321,7 +314,7 @@ fun RedBoxNextHome(
                         text = createdVM?.name ?: "No Machine Configured",
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.White,
+                        color = RedBoxTextPrimary,
                         letterSpacing = (-0.5).sp
                     )
 
@@ -521,8 +514,8 @@ fun RedBoxNextHome(
         // ====================================================================
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF0B0E14),
-            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            color = RedBoxTerminalBg,
+            border = BorderStroke(1.dp, RedBoxCardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -533,7 +526,7 @@ fun RedBoxNextHome(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x22FF2A42)),
+                        .background(RedBoxCrimsonGlow),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -568,7 +561,7 @@ fun RedBoxNextHome(
                         text = qemuStatus.ifBlank { "QEMU 11.1.1 JIT engine initialized and ready." },
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Color(0xFFD4E2F5),
+                        color = RedBoxTerminalText,
                         maxLines = 2
                     )
                 }
@@ -589,9 +582,9 @@ private fun SpecBadge(
     icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
     Surface(
-        color = Color(0x2AFFFFFF),
+        color = RedBoxChipBg,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, Color(0x1AFFFFFF))
+        border = BorderStroke(1.dp, RedBoxChipBorder)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -608,7 +601,7 @@ private fun SpecBadge(
                 text = label,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White
+                color = RedBoxTextPrimary
             )
         }
     }
@@ -627,7 +620,7 @@ private fun TelemetryTile(
         modifier = modifier,
         color = RedBoxSurface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Color(0x18FFFFFF))
+        border = BorderStroke(1.dp, RedBoxCardBorder)
     ) {
         Column(Modifier.padding(14.dp)) {
             Box(
@@ -657,7 +650,7 @@ private fun TelemetryTile(
                 text = value,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Black,
-                color = Color.White,
+                color = RedBoxTextPrimary,
                 maxLines = 1
             )
             Spacer(Modifier.height(2.dp))
@@ -684,7 +677,7 @@ private fun ActionTile(
         modifier = modifier.clickable(onClick = onClick),
         color = RedBoxSurface,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color(0x1EFFFFFF))
+        border = BorderStroke(1.dp, RedBoxCardBorder)
     ) {
         Column(Modifier.padding(16.dp)) {
             Box(
@@ -706,7 +699,7 @@ private fun ActionTile(
                 text = title,
                 fontWeight = FontWeight.Black,
                 fontSize = 14.sp,
-                color = Color.White
+                color = RedBoxTextPrimary
             )
             Spacer(Modifier.height(2.dp))
             Text(

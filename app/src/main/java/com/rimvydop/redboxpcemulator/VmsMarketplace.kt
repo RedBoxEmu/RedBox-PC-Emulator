@@ -1,0 +1,2090 @@
+package com.rimvydop.redboxpcemulator
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.rimvydop.redboxpcemulator.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+enum class MarketplaceCategory(
+    val id: String,
+    val title: String,
+    val shortTitle: String
+) {
+    ALL("all", "For you", "All"),
+    DRIVERS("drivers", "Drivers", "Drivers"),
+    RETRO_GAMES("retro_games", "Retro Games", "Games"),
+    OLD_FIREFOX("old_firefox", "Old Firefox", "Firefox"),
+    APPS("apps", "Additional Apps", "Apps")
+}
+
+data class MarketplaceReview(
+    val author: String,
+    val rating: Int,
+    val date: String,
+    val comment: String
+)
+
+data class MarketplaceItem(
+    val id: String,
+    val name: String,
+    val developer: String,
+    val category: MarketplaceCategory,
+    val version: String,
+    val sizeLabel: String,
+    val targetOs: String,
+    val baseRating: Float,
+    val baseDownloads: Int,
+    val shortSummary: String,
+    val description: String,
+    val highlights: List<String>,
+    val tags: List<String>,
+    val fileName: String,
+    val downloadUrl: String,
+    val isIso: Boolean = false,
+    val accentHex: Long,
+    val iconKey: String,
+    val defaultReviews: List<MarketplaceReview>
+)
+
+object RedBoxMarketplaceCatalog {
+    val items: List<MarketplaceItem> = listOf(
+        // ====================================================================
+        // DRIVERS
+        // ====================================================================
+        MarketplaceItem(
+            id = "virtio-win-stable",
+            name = "VirtIO-Win Stable Drivers ISO",
+            developer = "Fedora VirtIO Project",
+            category = MarketplaceCategory.DRIVERS,
+            version = "Stable ISO",
+            sizeLabel = "~709 MB",
+            targetOs = "Win 7/10/11",
+            baseRating = 4.9f,
+            baseDownloads = 18420,
+            shortSummary = "Official paravirtualized VirtIO disk, GPU & network drivers",
+            description = "The official VirtIO-Win driver CD image for Windows guests running in QEMU/RedBox. Includes high-speed VirtIO Block storage drivers, VirtIO Network (NetKVM) gigabit drivers, VirtIO GPU/VGA display drivers, and balloon memory tools. Save to Downloads and mount as CD-ROM 2 (Driver ISO) in your VM.",
+            highlights = listOf(
+                "Max VirtIO Block Disk Speed",
+                "VirtIO Gigabit Network Driver",
+                "Mount directly as Driver ISO"
+            ),
+            tags = listOf("ISO Image", "Storage", "Network", "Windows 10/11"),
+            fileName = "virtio-win-stable.iso",
+            downloadUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+            isIso = true,
+            accentHex = 0xFF00897B,
+            iconKey = "driver_iso",
+            defaultReviews = listOf(
+                MarketplaceReview("Alex K.", 5, "Nov 2026", "Worked right away on Windows 10 x64. VirtIO disk feels twice as fast as AHCI!"),
+                MarketplaceReview("Lukas M.", 5, "Oct 2026", "Super convenient having the official ISO right inside RedBox Marketplace.")
+            )
+        ),
+        MarketplaceItem(
+            id = "virtio-win-legacy-xp",
+            name = "VirtIO-Win Legacy ISO (XP / 7)",
+            developer = "Fedora VirtIO Archive",
+            category = MarketplaceCategory.DRIVERS,
+            version = "0.1.173",
+            sizeLabel = "~385 MB",
+            targetOs = "Win XP / 7",
+            baseRating = 4.8f,
+            baseDownloads = 9340,
+            shortSummary = "Signed legacy VirtIO drivers compatible with Windows XP & 7",
+            description = "Curated archive release of VirtIO-Win preserving compatibility with Windows XP, Windows Vista, and Windows 7 guests. Ideal if newer VirtIO ISOs reject older Windows kernel versions.",
+            highlights = listOf(
+                "Windows XP & Vista Support",
+                "Windows 7 Signed Drivers",
+                "NetKVM + Storage Included"
+            ),
+            tags = listOf("ISO Image", "Windows XP", "Windows 7", "Legacy"),
+            fileName = "virtio-win-0.1.173.iso",
+            downloadUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.173-9/virtio-win-0.1.173.iso",
+            isIso = true,
+            accentHex = 0xFF0284C7,
+            iconKey = "driver_legacy",
+            defaultReviews = listOf(
+                MarketplaceReview("RetroFan98", 5, "Nov 2026", "Saved my Windows 7 SP1 VM! Network and VirtIO disk installed cleanly.")
+            )
+        ),
+        MarketplaceItem(
+            id = "virtio-gt-x64",
+            name = "VirtIO Guest Tools (64-bit)",
+            developer = "Fedora VirtIO Project",
+            category = MarketplaceCategory.DRIVERS,
+            version = "Latest x64",
+            sizeLabel = "~28 MB",
+            targetOs = "Win 64-bit",
+            baseRating = 4.8f,
+            baseDownloads = 12150,
+            shortSummary = "Lightweight one-click MSI installer for all VirtIO drivers",
+            description = "Compact 64-bit Windows MSI installer containing the essential VirtIO drivers without needing to download the full 700 MB ISO. Copy to your RedBox Shared Folder and double-click inside Windows.",
+            highlights = listOf(
+                "Lightweight 28 MB Installer",
+                "One-Click Setup Wizard",
+                "Ready for Shared Folder"
+            ),
+            tags = listOf("MSI Installer", "64-bit", "Fast Download"),
+            fileName = "virtio-win-gt-x64.msi",
+            downloadUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x64.msi",
+            isIso = false,
+            accentHex = 0xFF2563EB,
+            iconKey = "driver_tools",
+            defaultReviews = listOf(
+                MarketplaceReview("Mantas R.", 5, "Nov 2026", "Downloads in seconds and installs VirtIO network & display automatically.")
+            )
+        ),
+        MarketplaceItem(
+            id = "virtio-gt-x86",
+            name = "VirtIO Guest Tools (32-bit)",
+            developer = "Fedora VirtIO Project",
+            category = MarketplaceCategory.DRIVERS,
+            version = "Latest x86",
+            sizeLabel = "~24 MB",
+            targetOs = "Win 32-bit",
+            baseRating = 4.7f,
+            baseDownloads = 7490,
+            shortSummary = "Compact 32-bit driver bundle for x86 Windows installations",
+            description = "Compact 32-bit Windows MSI package bundling VirtIO storage, display, and network drivers for x86 virtual machines. Copy directly to RedBox Shared Folder for effortless offline installation.",
+            highlights = listOf(
+                "32-bit x86 Windows Support",
+                "Small 24 MB Footprint",
+                "Offline Shared Folder Ready"
+            ),
+            tags = listOf("MSI Installer", "32-bit", "x86"),
+            fileName = "virtio-win-gt-x86.msi",
+            downloadUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x86.msi",
+            isIso = false,
+            accentHex = 0xFF0D9488,
+            iconKey = "driver_tools",
+            defaultReviews = listOf(
+                MarketplaceReview("Tomas", 5, "Oct 2026", "Perfect for my lightweight 32-bit Windows 7 VM.")
+            )
+        ),
+
+        // ====================================================================
+        // RETRO GAMES
+        // ====================================================================
+        MarketplaceItem(
+            id = "freedoom-classic",
+            name = "Freedoom: Phase 1 & 2",
+            developer = "Freedoom Project",
+            category = MarketplaceCategory.RETRO_GAMES,
+            version = "0.13.0",
+            sizeLabel = "~29 MB",
+            targetOs = "DOS / Win / Linux",
+            baseRating = 4.9f,
+            baseDownloads = 24650,
+            shortSummary = "Complete open-source 90s retro FPS campaign (Phase 1 + 2 WADs)",
+            description = "Two full-length classic 1990s first-person shooter campaigns built as free, open-source IWADs compatible with Chocolate Doom, DOS Doom engines, and Windows source ports. Pairs brilliantly with RedBox's built-in Touch Gamepad!",
+            highlights = listOf(
+                "Two Full Retro Campaigns",
+                "Touch Gamepad Friendly",
+                "Runs at 60+ FPS on TCG"
+            ),
+            tags = listOf("Retro FPS", "Open Source", "Gamepad Ready"),
+            fileName = "freedoom-0.13.0.zip",
+            downloadUrl = "https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip",
+            accentHex = 0xFFD9381E,
+            iconKey = "game_fps",
+            defaultReviews = listOf(
+                MarketplaceReview("DoomGuyXP", 5, "Nov 2026", "Super smooth with RGE graphics and the on-screen gamepad!"),
+                MarketplaceReview("Karolis", 5, "Oct 2026", "Paired this with Chocolate Doom on WinXP. Instant nostalgia.")
+            )
+        ),
+        MarketplaceItem(
+            id = "chocolate-doom-win32",
+            name = "Chocolate Doom (Win32 Engine)",
+            developer = "Chocolate Doom Team",
+            category = MarketplaceCategory.RETRO_GAMES,
+            version = "3.0.1",
+            sizeLabel = "~3.8 MB",
+            targetOs = "Win XP / 7 / 10",
+            baseRating = 4.8f,
+            baseDownloads = 14300,
+            shortSummary = "Faithful 1993 Doom engine ready to run Freedoom WADs",
+            description = "An ultra-lightweight, historically accurate Doom engine for Windows guests. Extract alongside Freedoom Phase 1 & 2 to experience authentic 1993 gameplay with crisp Sound Blaster / OPL audio inside RedBox.",
+            highlights = listOf(
+                "Tiny 3.8 MB Portable Zip",
+                "Authentic 1993 Rendering",
+                "Zero 3D GPU Required"
+            ),
+            tags = listOf("Engine", "Portable", "Win32", "Classic"),
+            fileName = "chocolate-doom-3.0.1-win32.zip",
+            downloadUrl = "https://www.chocolate-doom.org/downloads/3.0.1/chocolate-doom-3.0.1-win32.zip",
+            accentHex = 0xFF8D4925,
+            iconKey = "game_arcade",
+            defaultReviews = listOf(
+                MarketplaceReview("Vytautas", 5, "Nov 2026", "Unzipped into Shared Folder and ran smoothly with zero lag.")
+            )
+        ),
+        MarketplaceItem(
+            id = "openttd-retro",
+            name = "OpenTTD (Transport Tycoon)",
+            developer = "OpenTTD Team",
+            category = MarketplaceCategory.RETRO_GAMES,
+            version = "13.4",
+            sizeLabel = "~11 MB",
+            targetOs = "Win XP / 7 / 10",
+            baseRating = 4.9f,
+            baseDownloads = 19120,
+            shortSummary = "Iconic 1995 railway, road, air & sea business simulation",
+            description = "Build sprawling rail networks, airports, and shipping empires in this legendary open-source recreation of Transport Tycoon Deluxe. Runs brilliantly with mouse touchpad controls and low RAM requirements.",
+            highlights = listOf(
+                "Classic Isometric Strategy",
+                "Low CPU & RAM Usage",
+                "Portable ZIP — No Install"
+            ),
+            tags = listOf("Strategy", "Tycoon", "Portable", "1995 Classic"),
+            fileName = "openttd-13.4-windows-win32.zip",
+            downloadUrl = "https://cdn.openttd.org/openttd-releases/13.4/openttd-13.4-windows-win32.zip",
+            accentHex = 0xFF2E7D32,
+            iconKey = "game_sim",
+            defaultReviews = listOf(
+                MarketplaceReview("RailBuilder", 5, "Nov 2026", "Runs effortlessly even on 2 cores. Hours of fun on my tablet!")
+            )
+        ),
+        MarketplaceItem(
+            id = "supertux-classic",
+            name = "SuperTux Classic",
+            developer = "SuperTux Team",
+            category = MarketplaceCategory.RETRO_GAMES,
+            version = "0.6.3",
+            sizeLabel = "~160 MB",
+            targetOs = "Win 7 / 10 / 11",
+            baseRating = 4.7f,
+            baseDownloads = 12580,
+            shortSummary = "Colorful 2D jump-and-run platformer inspired by 16-bit classics",
+            description = "Run, jump, and slide across icy worlds, forests, and castles in this beloved open-source 2D platformer. Great for testing RedBox's audio output and on-screen D-Pad + action buttons.",
+            highlights = listOf(
+                "Classic 2D Platformer",
+                "Story Mode + Bonus Worlds",
+                "Great Gamepad Showcase"
+            ),
+            tags = listOf("Platformer", "2D", "Open Source", "Family"),
+            fileName = "SuperTux-v0.6.3-win32.msi",
+            downloadUrl = "https://github.com/SuperTux/supertux/releases/download/v0.6.3/SuperTux-v0.6.3-win32.msi",
+            accentHex = 0xFF0288D1,
+            iconKey = "game_platform",
+            defaultReviews = listOf(
+                MarketplaceReview("TuxPlayer", 5, "Oct 2026", "Fun classic game, controls nicely with the RedBox gamepad overlay.")
+            )
+        ),
+
+        // ====================================================================
+        // OLD FIREFOX VERSIONS
+        // ====================================================================
+        MarketplaceItem(
+            id = "firefox-2-0-0-20",
+            name = "Firefox 2.0.0.20 (Win98 / 2000)",
+            developer = "Mozilla Archive",
+            category = MarketplaceCategory.OLD_FIREFOX,
+            version = "2.0.0.20",
+            sizeLabel = "~5.8 MB",
+            targetOs = "Win 98 / 2000 / XP",
+            baseRating = 4.8f,
+            baseDownloads = 16890,
+            shortSummary = "Classic 2008 browser — final official Firefox for Windows 98 & Me",
+            description = "Authentic official installer straight from Mozilla's archive. Firefox 2.0.0.20 is the final release supporting Windows 98, Windows Me, and Windows NT 4.0, featuring tabbed browsing and an ultra-small memory footprint.",
+            highlights = listOf(
+                "Official Mozilla Archive EXE",
+                "Works on Windows 98 & 2000",
+                "Runs on 128 MB RAM"
+            ),
+            tags = listOf("Browser", "Win 98", "Win 2000", "Retro Web"),
+            fileName = "Firefox_Setup_2.0.0.20.exe",
+            downloadUrl = "https://archive.mozilla.org/pub/firefox/releases/2.0.0.20/win32/en-US/Firefox%20Setup%202.0.0.20.exe",
+            accentHex = 0xFFE65100,
+            iconKey = "firefox",
+            defaultReviews = listOf(
+                MarketplaceReview("Win98Collector", 5, "Nov 2026", "Installed cleanly on my Windows 98 SE VM! Loads retro sites fast.")
+            )
+        ),
+        MarketplaceItem(
+            id = "firefox-3-6-28",
+            name = "Firefox 3.6.28 (Classic XP)",
+            developer = "Mozilla Archive",
+            category = MarketplaceCategory.OLD_FIREFOX,
+            version = "3.6.28",
+            sizeLabel = "~8.2 MB",
+            targetOs = "Win 2000 / XP",
+            baseRating = 4.8f,
+            baseDownloads = 15410,
+            shortSummary = "Beloved fast & lightweight Firefox 3 era build for Windows 2000/XP",
+            description = "The iconic Firefox 3.6 release from Mozilla's official archive. Famous for its snappy UI, tiny 8 MB download, and rock-solid stability on Windows 2000 and Windows XP SP2/SP3 virtual machines.",
+            highlights = listOf(
+                "Fast Gecko 1.9.2 Engine",
+                "Final Win 2000 Compatible Era",
+                "Ultra-Light 8.2 MB Setup"
+            ),
+            tags = listOf("Browser", "Windows XP", "Windows 2000", "Classic UI"),
+            fileName = "Firefox_Setup_3.6.28.exe",
+            downloadUrl = "https://archive.mozilla.org/pub/firefox/releases/3.6.28/win32/en-US/Firefox%20Setup%203.6.28.exe",
+            accentHex = 0xFFFF6D00,
+            iconKey = "firefox",
+            defaultReviews = listOf(
+                MarketplaceReview("XP_Nostalgia", 5, "Nov 2026", "Brings back 2010 memories instantly. Super lightweight on 512 MB RAM.")
+            )
+        ),
+        MarketplaceItem(
+            id = "firefox-52-9-esr",
+            name = "Firefox 52.9.0 ESR (Final XP)",
+            developer = "Mozilla Archive",
+            category = MarketplaceCategory.OLD_FIREFOX,
+            version = "52.9.0 ESR",
+            sizeLabel = "~43 MB",
+            targetOs = "Win XP / Vista / 7",
+            baseRating = 4.9f,
+            baseDownloads = 31450,
+            shortSummary = "Last official Firefox ESR for Windows XP & Vista with TLS 1.2",
+            description = "The must-have browser for Windows XP SP3 and Windows Vista virtual machines. Firefox 52.9.0 ESR supports TLS 1.2 encryption and modern standards far better than Internet Explorer 6/8, making RedBox SLIRP networking shine.",
+            highlights = listOf(
+                "Best Official XP/Vista Browser",
+                "TLS 1.2 HTTPS Compatibility",
+                "Works with RedBox SLIRP Net"
+            ),
+            tags = listOf("Browser", "ESR", "Windows XP", "Windows Vista"),
+            fileName = "Firefox_Setup_52.9.0esr.exe",
+            downloadUrl = "https://archive.mozilla.org/pub/firefox/releases/52.9.0esr/win32/en-US/Firefox%20Setup%2052.9.0esr.exe",
+            accentHex = 0xFFF4511E,
+            iconKey = "firefox",
+            defaultReviews = listOf(
+                MarketplaceReview("Darius", 5, "Nov 2026", "Essential for any Windows XP VM! Browses Wikipedia and FrogFind smoothly."),
+                MarketplaceReview("Elena V.", 5, "Oct 2026", "Downloaded directly into Shared Folder and installed in 30 seconds.")
+            )
+        ),
+        MarketplaceItem(
+            id = "firefox-115-esr",
+            name = "Firefox 115.18.0 ESR (Win 7/8)",
+            developer = "Mozilla Archive",
+            category = MarketplaceCategory.OLD_FIREFOX,
+            version = "115.18.0 ESR",
+            sizeLabel = "~58 MB",
+            targetOs = "Win 7 / 8.1 / 10",
+            baseRating = 4.9f,
+            baseDownloads = 27800,
+            shortSummary = "Modern Extended Support Firefox for Windows 7 & Windows 8.1",
+            description = "Official 64-bit Firefox 115 ESR installer from Mozilla's archive — the dedicated modern browser channel for Windows 7, Windows 8, and Windows 8.1 guests with full modern HTTPS and web app support.",
+            highlights = listOf(
+                "Modern Web Compatibility",
+                "Supports Windows 7 & 8.1",
+                "Official Mozilla 64-bit ESR"
+            ),
+            tags = listOf("Browser", "ESR", "Windows 7", "64-bit"),
+            fileName = "Firefox_Setup_115.18.0esr.exe",
+            downloadUrl = "https://archive.mozilla.org/pub/firefox/releases/115.18.0esr/win64/en-US/Firefox%20Setup%20115.18.0esr.exe",
+            accentHex = 0xFFEA580C,
+            iconKey = "firefox",
+            defaultReviews = listOf(
+                MarketplaceReview("Win7Pro", 5, "Nov 2026", "Opens modern sites cleanly on Windows 7 x64 with RedBox networking!")
+            )
+        ),
+
+        // ====================================================================
+        // ADDITIONAL APPS
+        // ====================================================================
+        MarketplaceItem(
+            id = "7zip-classic",
+            name = "7-Zip File Archiver",
+            developer = "Igor Pavlov",
+            category = MarketplaceCategory.APPS,
+            version = "24.08",
+            sizeLabel = "~1.3 MB",
+            targetOs = "Win XP / 7 / 10 / 11",
+            baseRating = 4.9f,
+            baseDownloads = 29340,
+            shortSummary = "Fast, tiny archiver for ZIP, 7z, RAR, TAR & ISO files",
+            description = "The essential Windows utility for unpacking retro game ZIPs, driver packs, and ISO archives inside your VM. Extremely lightweight (1.3 MB) with blazing-fast extraction speed even on emulated CPUs.",
+            highlights = listOf(
+                "Extracts ZIP, 7z, RAR & ISO",
+                "Tiny 1.3 MB Installer",
+                "Works from Win XP to Win 11"
+            ),
+            tags = listOf("Utility", "Archiver", "Open Source", "Essential"),
+            fileName = "7z2408.exe",
+            downloadUrl = "https://www.7-zip.org/a/7z2408.exe",
+            accentHex = 0xFF37474F,
+            iconKey = "app_archive",
+            defaultReviews = listOf(
+                MarketplaceReview("Markas", 5, "Nov 2026", "First app I install on every single Windows VM. Tiny and fast.")
+            )
+        ),
+        MarketplaceItem(
+            id = "notepad-plusplus",
+            name = "Notepad++ Editor",
+            developer = "Don Ho",
+            category = MarketplaceCategory.APPS,
+            version = "8.6.9",
+            sizeLabel = "~4.4 MB",
+            targetOs = "Win 7 / 10 / 11",
+            baseRating = 4.8f,
+            baseDownloads = 21090,
+            shortSummary = "Lightweight native C++ text & source code editor",
+            description = "A fast, syntax-highlighted text and programming editor built with pure Win32 C++. Launches instantaneously in emulated environments where heavy Electron editors struggle.",
+            highlights = listOf(
+                "Zero Bloat Native Win32",
+                "80+ Language Syntax Modes",
+                "Instant Launch on TCG"
+            ),
+            tags = listOf("Editor", "Developer", "Open Source", "Fast"),
+            fileName = "npp.8.6.9.Installer.exe",
+            downloadUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.6.9/npp.8.6.9.Installer.exe",
+            accentHex = 0xFF43A047,
+            iconKey = "app_code",
+            defaultReviews = listOf(
+                MarketplaceReview("DevMobile", 5, "Oct 2026", "Way faster than VS Code inside QEMU. Great for editing scripts and config files.")
+            )
+        ),
+        MarketplaceItem(
+            id = "vlc-media-player",
+            name = "VLC Media Player (32-bit)",
+            developer = "VideoLAN",
+            category = MarketplaceCategory.APPS,
+            version = "3.0.21",
+            sizeLabel = "~41 MB",
+            targetOs = "Win XP SP3 / 7 / 10",
+            baseRating = 4.8f,
+            baseDownloads = 18760,
+            shortSummary = "All-in-one offline audio & video player with built-in codecs",
+            description = "Play MP3, WAV, AVI, MP4, MKV, and DVD ISO media inside your virtual PC without hunting for codec packs. 32-bit build preserves compatibility across Windows XP SP3 through Windows 11.",
+            highlights = listOf(
+                "All Codecs Built-In",
+                "Win XP SP3 to Win 11",
+                "Great AC97 / HDA Audio Test"
+            ),
+            tags = listOf("Media", "Video", "Audio", "Open Source"),
+            fileName = "vlc-3.0.21-win32.exe",
+            downloadUrl = "https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.exe",
+            accentHex = 0xFFFB8C00,
+            iconKey = "app_media",
+            defaultReviews = listOf(
+                MarketplaceReview("AudioCheck", 5, "Nov 2026", "Played MP3s and classic AVI clips with Intel HDA audio cleanly.")
+            )
+        ),
+        MarketplaceItem(
+            id = "putty-client",
+            name = "PuTTY SSH & Telnet",
+            developer = "Simon Tatham",
+            category = MarketplaceCategory.APPS,
+            version = "0.81",
+            sizeLabel = "~1.8 MB",
+            targetOs = "Win XP / 7 / 10 / 11",
+            baseRating = 4.7f,
+            baseDownloads = 10420,
+            shortSummary = "Standalone portable SSH, Telnet & serial terminal client",
+            description = "Single standalone executable requiring no installation. Connect from your virtual PC to Linux servers, local network devices, or retro BBS Telnet boards through RedBox's SLIRP NAT network.",
+            highlights = listOf(
+                "Single Portable EXE",
+                "SSH, Telnet & Raw Sockets",
+                "Works over SLIRP NAT"
+            ),
+            tags = listOf("Terminal", "SSH", "Networking", "Portable"),
+            fileName = "putty.exe",
+            downloadUrl = "https://the.earth.li/~sgtatham/putty/0.81/w32/putty.exe",
+            accentHex = 0xFF5C6BC0,
+            iconKey = "app_terminal",
+            defaultReviews = listOf(
+                MarketplaceReview("SysAdmin", 5, "Nov 2026", "Tiny standalone binary, worked on first run with RedBox networking.")
+            )
+        )
+    )
+
+    fun formatDownloadCount(count: Int): String {
+        return when {
+            count >= 1_000_000 -> String.format(Locale.US, "%.1fM+", count / 1_000_000f)
+            count >= 1_000 -> String.format(Locale.US, "%.1fK+", count / 1_000f)
+            else -> "$count+"
+        }
+    }
+}
+
+private object MarketplaceStorePrefs {
+    private const val PREFS_NAME = "redbox_marketplace_v1"
+
+    fun getExtraDownloads(context: Context, itemId: String): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt("dl_$itemId", 0)
+    }
+
+    fun incrementDownloads(context: Context, itemId: String): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val next = prefs.getInt("dl_$itemId", 0) + 1
+        prefs.edit().putInt("dl_$itemId", next).apply()
+        return next
+    }
+
+    fun getUserReviews(context: Context, itemId: String): List<MarketplaceReview> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("reviews_$itemId", null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    add(
+                        MarketplaceReview(
+                            author = obj.optString("author", "RedBox User"),
+                            rating = obj.optInt("rating", 5).coerceIn(1, 5),
+                            date = obj.optString("date", "Today"),
+                            comment = obj.optString("comment", "")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addUserReview(context: Context, itemId: String, review: MarketplaceReview): List<MarketplaceReview> {
+        val existing = getUserReviews(context, itemId)
+        val updated = listOf(review) + existing
+        val array = JSONArray()
+        updated.forEach { r ->
+            array.put(
+                JSONObject().apply {
+                    put("author", r.author)
+                    put("rating", r.rating)
+                    put("date", r.date)
+                    put("comment", r.comment)
+                }
+            )
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString("reviews_$itemId", array.toString()).apply()
+        return updated
+    }
+}
+
+private fun marketplaceIconFor(key: String): ImageVector = when (key) {
+    "driver_iso" -> Icons.Filled.Album
+    "driver_legacy" -> Icons.Filled.DeveloperBoard
+    "driver_tools" -> Icons.Filled.Build
+    "game_fps" -> Icons.Filled.SportsEsports
+    "game_arcade" -> Icons.Filled.Gamepad
+    "game_sim" -> Icons.Filled.DirectionsTransit
+    "game_platform" -> Icons.Filled.VideogameAsset
+    "firefox" -> Icons.Filled.Public
+    "app_archive" -> Icons.Filled.FolderZip
+    "app_code" -> Icons.Filled.Code
+    "app_media" -> Icons.Filled.PlayCircle
+    "app_terminal" -> Icons.Filled.Terminal
+    else -> Icons.Filled.Apps
+}
+
+@Composable
+fun RedBoxVmsMarketplaceScreen(
+    modifier: Modifier = Modifier,
+    profileName: String = "RedBox User"
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val downloadsDir = remember { File(context.filesDir, "marketplace_downloads").apply { mkdirs() } }
+
+    var selectedCategory by remember { mutableStateOf(MarketplaceCategory.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedItem by remember { mutableStateOf<MarketplaceItem?>(null) }
+
+    // Download tracking per item
+    val downloadProgress = remember { mutableStateMapOf<String, Float>() }
+    val downloadStatusText = remember { mutableStateMapOf<String, String>() }
+    val downloadJobs = remember { mutableMapOf<String, Job>() }
+    val extraDownloadCounts = remember { mutableStateMapOf<String, Int>() }
+    val downloadedFilesVersion = remember { mutableIntStateOf(0) }
+
+    // Load persisted extra download counts once
+    LaunchedEffect(Unit) {
+        RedBoxMarketplaceCatalog.items.forEach { item ->
+            extraDownloadCounts[item.id] = MarketplaceStorePrefs.getExtraDownloads(context, item.id)
+        }
+    }
+
+    BackHandler(enabled = selectedItem != null) {
+        selectedItem = null
+    }
+
+    fun downloadedFileFor(item: MarketplaceItem): File = File(downloadsDir, item.fileName)
+
+    fun isItemDownloaded(item: MarketplaceItem): Boolean {
+        // Read version state to trigger recomposition when downloads complete
+        downloadedFilesVersion.intValue
+        val f = downloadedFileFor(item)
+        return f.exists() && f.length() > 0L
+    }
+
+    fun startDownload(item: MarketplaceItem) {
+        if (downloadJobs[item.id]?.isActive == true) return
+
+        val job = scope.launch {
+            downloadProgress[item.id] = 0f
+            downloadStatusText[item.id] = "Connecting..."
+            val targetFile = downloadedFileFor(item)
+            val tempFile = File(downloadsDir, "${item.fileName}.part")
+
+            try {
+                withContext(Dispatchers.IO) {
+                    var currentUrl = item.downloadUrl
+                    var connection: HttpURLConnection? = null
+                    var redirects = 0
+                    while (redirects < 6) {
+                        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = false
+                            setRequestProperty("User-Agent", "RedBox-PC-Emulator/1.3.0 (Android)")
+                        }
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val location = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (location.isNullOrBlank()) {
+                                throw IllegalStateException("Redirect missing target URL")
+                            }
+                            currentUrl = URL(URL(currentUrl), location).toString()
+                            redirects++
+                        } else {
+                            connection = conn
+                            break
+                        }
+                    }
+
+                    val activeConn = connection ?: throw IllegalStateException("Too many redirects")
+                    try {
+                        val code = activeConn.responseCode
+                        if (code !in 200..299) {
+                            throw IllegalStateException("Server returned HTTP $code")
+                        }
+                        val totalBytes = activeConn.contentLengthLong
+                        activeConn.inputStream.use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var downloaded = 0L
+                                var lastUiUpdate = 0L
+                                while (isActive) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiUpdate >= 120L) {
+                                        lastUiUpdate = now
+                                        val progress = if (totalBytes > 0) {
+                                            (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            -1f
+                                        }
+                                        val mbDone = downloaded / (1024f * 1024f)
+                                        val statusLabel = if (totalBytes > 0) {
+                                            val mbTotal = totalBytes / (1024f * 1024f)
+                                            String.format(
+                                                Locale.US,
+                                                "Downloading %d%% (%.1f / %.1f MB)",
+                                                (progress * 100).roundToInt(),
+                                                mbDone,
+                                                mbTotal
+                                            )
+                                        } else {
+                                            String.format(Locale.US, "Downloading %.1f MB...", mbDone)
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            downloadProgress[item.id] = progress
+                                            downloadStatusText[item.id] = statusLabel
+                                        }
+                                    }
+                                }
+                                if (!isActive) throw CancellationException()
+                            }
+                        }
+                    } finally {
+                        activeConn.disconnect()
+                    }
+
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                }
+
+                val newExtra = MarketplaceStorePrefs.incrementDownloads(context, item.id)
+                extraDownloadCounts[item.id] = newExtra
+                downloadProgress.remove(item.id)
+                downloadStatusText.remove(item.id)
+                downloadedFilesVersion.intValue++
+                RedBoxSupportLog.add("Marketplace downloaded '${item.name}' (${item.fileName})")
+                Toast.makeText(context, "Downloaded ${item.name}", Toast.LENGTH_SHORT).show()
+            } catch (_: CancellationException) {
+                tempFile.delete()
+                downloadProgress.remove(item.id)
+                downloadStatusText.remove(item.id)
+                Toast.makeText(context, "Download cancelled", Toast.LENGTH_SHORT).show()
+            } catch (error: Exception) {
+                tempFile.delete()
+                downloadProgress.remove(item.id)
+                downloadStatusText.remove(item.id)
+                RedBoxSupportLog.add("Marketplace download failed for '${item.name}': ${error.message}")
+                Toast.makeText(
+                    context,
+                    "Download failed: ${error.message ?: "check internet connection"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                downloadJobs.remove(item.id)
+            }
+        }
+        downloadJobs[item.id] = job
+    }
+
+    fun cancelDownload(item: MarketplaceItem) {
+        downloadJobs[item.id]?.cancel()
+    }
+
+    fun copyToSharedFolder(item: MarketplaceItem) {
+        val source = downloadedFileFor(item)
+        if (!source.exists()) {
+            Toast.makeText(context, "Download the item first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    val sharedDir = File(context.filesDir, "redbox_shared").apply { mkdirs() }
+                    source.copyTo(File(sharedDir, item.fileName), overwrite = true)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (ok) {
+                RedBoxSupportLog.add("Marketplace copied '${item.fileName}' to RedBox Shared Folder")
+                Toast.makeText(
+                    context,
+                    "Copied ${item.fileName} to RedBox Shared Folder! Enable Shared Folder in your VM to access it.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(context, "Could not copy to Shared Folder", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun exportToDeviceDownloads(item: MarketplaceItem) {
+        val source = downloadedFileFor(item)
+        if (!source.exists()) {
+            Toast.makeText(context, "Download the item first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val savedLocation = withContext(Dispatchers.IO) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val mime = if (item.isIso) "application/x-iso9660-image" else "application/octet-stream"
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, item.fileName)
+                            put(MediaStore.Downloads.MIME_TYPE, mime)
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/RedBox")
+                        }
+                        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: return@withContext null
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            source.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: return@withContext null
+                        "Downloads/RedBox/${item.fileName}"
+                    } else {
+                        val outDir = File(
+                            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                            "RedBox"
+                        ).apply { mkdirs() }
+                        val dest = File(outDir, item.fileName)
+                        source.copyTo(dest, overwrite = true)
+                        dest.absolutePath
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (savedLocation != null) {
+                RedBoxSupportLog.add("Marketplace exported '${item.fileName}' to $savedLocation")
+                Toast.makeText(context, "Saved to $savedLocation", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(context, "Could not export file to Downloads", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    AnimatedContent(
+        targetState = selectedItem,
+        transitionSpec = { fadeIn() togetherWith fadeOut() },
+        label = "MarketplaceView"
+    ) { activeItem ->
+        if (activeItem != null) {
+            MarketplaceDetailScreen(
+                modifier = modifier,
+                item = activeItem,
+                profileName = profileName,
+                totalDownloads = activeItem.baseDownloads + (extraDownloadCounts[activeItem.id] ?: 0),
+                isDownloaded = isItemDownloaded(activeItem),
+                progress = downloadProgress[activeItem.id],
+                statusText = downloadStatusText[activeItem.id],
+                onBack = { selectedItem = null },
+                onDownload = { startDownload(activeItem) },
+                onCancel = { cancelDownload(activeItem) },
+                onCopyToSharedFolder = { copyToSharedFolder(activeItem) },
+                onExportDownloads = { exportToDeviceDownloads(activeItem) }
+            )
+        } else {
+            MarketplaceBrowseScreen(
+                modifier = modifier,
+                selectedCategory = selectedCategory,
+                onCategorySelected = { selectedCategory = it },
+                searchQuery = searchQuery,
+                onSearchChanged = { searchQuery = it },
+                extraDownloadCounts = extraDownloadCounts,
+                isItemDownloaded = { isItemDownloaded(it) },
+                activeDownloadProgress = downloadProgress,
+                onItemClick = { selectedItem = it }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceBrowseScreen(
+    modifier: Modifier,
+    selectedCategory: MarketplaceCategory,
+    onCategorySelected: (MarketplaceCategory) -> Unit,
+    searchQuery: String,
+    onSearchChanged: (String) -> Unit,
+    extraDownloadCounts: Map<String, Int>,
+    isItemDownloaded: (MarketplaceItem) -> Boolean,
+    activeDownloadProgress: Map<String, Float>,
+    onItemClick: (MarketplaceItem) -> Unit
+) {
+    val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
+    val allItems = RedBoxMarketplaceCatalog.items
+
+    val filteredItems = remember(selectedCategory, searchQuery) {
+        allItems.filter { item ->
+            val catMatch = selectedCategory == MarketplaceCategory.ALL || item.category == selectedCategory
+            val q = searchQuery.trim()
+            val searchMatch = q.isEmpty() ||
+                item.name.contains(q, ignoreCase = true) ||
+                item.developer.contains(q, ignoreCase = true) ||
+                item.shortSummary.contains(q, ignoreCase = true) ||
+                item.tags.any { it.contains(q, ignoreCase = true) }
+            catMatch && searchMatch
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RedBoxBackground),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // ====================================================================
+        // 1. GOOGLE PLAY STYLE SEARCH HEADER BAR
+        // ====================================================================
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = playGreen.copy(alpha = 0.16f),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Storefront,
+                                contentDescription = null,
+                                tint = playGreen,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "RedBox VMs Marketplace",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxTextPrimary
+                        )
+                        Text(
+                            text = "Drivers • Retro Games • Old Firefox • PC Apps",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = playGreen.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, playGreen.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "LIVE",
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = playGreen
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Play Store Rounded Search Pill
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChanged,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "Search drivers, retro games, Firefox, apps...",
+                            color = RedBoxTextMuted,
+                            fontSize = 13.sp
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = RedBoxTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChanged("") }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Clear",
+                                    tint = RedBoxTextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(28.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = RedBoxSurface,
+                        unfocusedContainerColor = RedBoxSurface,
+                        focusedBorderColor = playGreen,
+                        unfocusedBorderColor = RedBoxCardBorder,
+                        focusedTextColor = RedBoxTextPrimary,
+                        unfocusedTextColor = RedBoxTextPrimary
+                    )
+                )
+            }
+        }
+
+        // ====================================================================
+        // 2. GOOGLE PLAY STYLE CATEGORY TAB STRIP
+        // ====================================================================
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MarketplaceCategory.entries.forEach { cat ->
+                    val selected = selectedCategory == cat
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onCategorySelected(cat) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = cat.title,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) playGreen else RedBoxTextSecondary
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(if (selected) 28.dp else 0.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(playGreen)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = RedBoxDivider)
+        }
+
+        // ====================================================================
+        // 3. EDITOR'S CHOICE SPOTLIGHT BANNER (when browsing All without search)
+        // ====================================================================
+        if (selectedCategory == MarketplaceCategory.ALL && searchQuery.isBlank()) {
+            val featured = allItems.first { it.id == "firefox-52-9-esr" }
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clickable { onItemClick(featured) },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RedBoxSurface),
+                    border = BorderStroke(1.dp, RedBoxCardBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (RedBoxIsDark) 6.dp else 2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        Color(featured.accentHex).copy(alpha = if (RedBoxIsDark) 0.28f else 0.16f),
+                                        RedBoxSurface
+                                    )
+                                )
+                            )
+                            .padding(18.dp)
+                    ) {
+                        Column {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = playGreen.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = "EDITOR'S CHOICE • RETRO ESSENTIAL",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.8.sp,
+                                    color = playGreen
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                MarketplaceAppIcon(item = featured, size = 58.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = featured.name,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RedBoxTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = featured.shortSummary,
+                                        fontSize = 12.sp,
+                                        color = RedBoxTextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "${featured.baseRating} ★  •  ${RedBoxMarketplaceCatalog.formatDownloadCount(featured.baseDownloads + (extraDownloadCounts[featured.id] ?: 0))}  •  ${featured.sizeLabel}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RedBoxTextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Category Horizontal Shelves ("Drivers", "Retro Games", "Old Firefox", "Additional Apps")
+            listOf(
+                MarketplaceCategory.DRIVERS to "Drivers & Guest Tools",
+                MarketplaceCategory.RETRO_GAMES to "Retro Games",
+                MarketplaceCategory.OLD_FIREFOX to "Old Firefox Versions",
+                MarketplaceCategory.APPS to "Additional PC Apps"
+            ).forEach { (cat, heading) ->
+                val catItems = allItems.filter { it.category == cat }
+                item(key = "shelf_${cat.id}") {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = heading,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = RedBoxTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { onCategorySelected(cat) }) {
+                                Text(
+                                    text = "See all →",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = playGreen
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(catItems, key = { it.id }) { item ->
+                                MarketplaceShelfCard(
+                                    item = item,
+                                    totalDownloads = item.baseDownloads + (extraDownloadCounts[item.id] ?: 0),
+                                    isDownloaded = isItemDownloaded(item),
+                                    onClick = { onItemClick(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Filtered / Category List View (Google Play Top Charts Row Style)
+            if (filteredItems.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SearchOff,
+                            contentDescription = null,
+                            tint = RedBoxTextMuted,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "No matching programs found",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = RedBoxTextPrimary
+                        )
+                        Text(
+                            text = "Try searching for VirtIO, Freedoom, Firefox, or 7-Zip.",
+                            fontSize = 12.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                }
+            } else {
+                items(filteredItems, key = { it.id }) { item ->
+                    val dlProgress = activeDownloadProgress[item.id]
+                    MarketplaceListRow(
+                        item = item,
+                        totalDownloads = item.baseDownloads + (extraDownloadCounts[item.id] ?: 0),
+                        isDownloaded = isItemDownloaded(item),
+                        downloadProgress = dlProgress,
+                        playGreen = playGreen,
+                        onClick = { onItemClick(item) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceAppIcon(
+    item: MarketplaceItem,
+    size: androidx.compose.ui.unit.Dp
+) {
+    val accent = Color(item.accentHex)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.24f))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        accent,
+                        accent.copy(alpha = 0.72f)
+                    )
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = marketplaceIconFor(item.iconKey),
+            contentDescription = item.name,
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.52f)
+        )
+    }
+}
+
+@Composable
+private fun MarketplaceShelfCard(
+    item: MarketplaceItem,
+    totalDownloads: Int,
+    isDownloaded: Boolean,
+    onClick: () -> Unit
+) {
+    val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
+    Surface(
+        modifier = Modifier
+            .width(138.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = RedBoxSurface,
+        border = BorderStroke(1.dp, RedBoxCardBorder)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Box {
+                MarketplaceAppIcon(item = item, size = 64.dp)
+                if (isDownloaded) {
+                    Surface(
+                        shape = CircleShape,
+                        color = playGreen,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(20.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Downloaded",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = item.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = RedBoxTextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "${item.baseRating} ★  •  ${item.sizeLabel}",
+                fontSize = 11.sp,
+                color = RedBoxTextSecondary,
+                maxLines = 1
+            )
+            Text(
+                text = RedBoxMarketplaceCatalog.formatDownloadCount(totalDownloads),
+                fontSize = 10.sp,
+                color = RedBoxTextMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceListRow(
+    item: MarketplaceItem,
+    totalDownloads: Int,
+    isDownloaded: Boolean,
+    downloadProgress: Float?,
+    playGreen: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = RedBoxSurface,
+        border = BorderStroke(1.dp, RedBoxCardBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MarketplaceAppIcon(item = item, size = 56.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RedBoxTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.developer} • ${item.targetOs}",
+                    fontSize = 11.sp,
+                    color = RedBoxTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f ★", item.baseRating),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RedBoxTextPrimary
+                    )
+                    Text(
+                        text = "  •  ${RedBoxMarketplaceCatalog.formatDownloadCount(totalDownloads)}  •  ${item.sizeLabel}",
+                        fontSize = 11.sp,
+                        color = RedBoxTextMuted
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = when {
+                    downloadProgress != null -> playGreen.copy(alpha = 0.2f)
+                    isDownloaded -> playGreen.copy(alpha = 0.14f)
+                    else -> playGreen
+                },
+                border = if (isDownloaded || downloadProgress != null) BorderStroke(1.dp, playGreen.copy(alpha = 0.5f)) else null
+            ) {
+                Text(
+                    text = when {
+                        downloadProgress != null -> if (downloadProgress >= 0f) "${(downloadProgress * 100).roundToInt()}%" else "..."
+                        isDownloaded -> "SAVED"
+                        else -> "GET"
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isDownloaded || downloadProgress != null) playGreen else Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketplaceDetailScreen(
+    modifier: Modifier,
+    item: MarketplaceItem,
+    profileName: String,
+    totalDownloads: Int,
+    isDownloaded: Boolean,
+    progress: Float?,
+    statusText: String?,
+    onBack: () -> Unit,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onCopyToSharedFolder: () -> Unit,
+    onExportDownloads: () -> Unit
+) {
+    val context = LocalContext.current
+    val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
+    val accent = Color(item.accentHex)
+
+    var userReviews by remember(item.id) {
+        mutableStateOf(MarketplaceStorePrefs.getUserReviews(context, item.id))
+    }
+    val allReviews = remember(userReviews, item.id) { userReviews + item.defaultReviews }
+    val computedRating = remember(allReviews, item.baseRating) {
+        if (userReviews.isEmpty()) {
+            item.baseRating
+        } else {
+            val baseWeight = 20f
+            val totalScore = item.baseRating * baseWeight + userReviews.sumOf { it.rating }.toFloat()
+            (totalScore / (baseWeight + userReviews.size)).coerceIn(1f, 5f)
+        }
+    }
+
+    var showWriteReviewDialog by remember { mutableStateOf(false) }
+    var draftStars by remember { mutableIntStateOf(5) }
+    var draftComment by remember { mutableStateOf("") }
+
+    if (showWriteReviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showWriteReviewDialog = false },
+            containerColor = RedBoxSurface,
+            title = {
+                Text("Rate ${item.name}", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Tap a star to rate your experience inside RedBox:",
+                        fontSize = 12.sp,
+                        color = RedBoxTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        (1..5).forEach { star ->
+                            IconButton(onClick = { draftStars = star }) {
+                                Icon(
+                                    imageVector = if (star <= draftStars) Icons.Filled.Star else Icons.Filled.StarOutline,
+                                    contentDescription = "$star stars",
+                                    tint = if (star <= draftStars) playGreen else RedBoxTextMuted,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = draftComment,
+                        onValueChange = { draftComment = it.take(300) },
+                        label = { Text("Describe your experience (optional)") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val dateStr = SimpleDateFormat("MMM yyyy", Locale.US).format(Date())
+                        val review = MarketplaceReview(
+                            author = profileName.ifBlank { "RedBox User" },
+                            rating = draftStars,
+                            date = dateStr,
+                            comment = draftComment.trim().ifBlank { "Great program for RedBox VMs!" }
+                        )
+                        userReviews = MarketplaceStorePrefs.addUserReview(context, item.id, review)
+                        draftComment = ""
+                        showWriteReviewDialog = false
+                        Toast.makeText(context, "Review posted!", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = playGreen)
+                ) {
+                    Text("Post", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWriteReviewDialog = false }) {
+                    Text("Cancel", color = RedBoxTextSecondary)
+                }
+            }
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RedBoxBackground)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 28.dp)
+    ) {
+        // ====================================================================
+        // TOP BAR
+        // ====================================================================
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = RedBoxTextPrimary
+                )
+            }
+            Text(
+                text = item.category.title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = RedBoxTextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = RedBoxChipBg,
+                border = BorderStroke(1.dp, RedBoxChipBorder)
+            ) {
+                Text(
+                    text = "v${item.version}",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RedBoxTextSecondary
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+
+        Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+            // ================================================================
+            // GOOGLE PLAY HERO HEADER (ICON + TITLE + VERIFIED DEV)
+            // ================================================================
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                MarketplaceAppIcon(item = item, size = 76.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = RedBoxTextPrimary,
+                        lineHeight = 25.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = item.developer,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = playGreen
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = "Verified",
+                            tint = playGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Free  •  Verified for RedBox PC Emulator",
+                        fontSize = 11.sp,
+                        color = RedBoxTextMuted
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ================================================================
+            // GOOGLE PLAY 4-COLUMN STATS STRIP (RATING | DOWNLOADS | SIZE | OS)
+            // ================================================================
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlayStatColumn(
+                    top = String.format(Locale.US, "%.1f ★", computedRating),
+                    bottom = "${allReviews.size} reviews",
+                    modifier = Modifier.weight(1f)
+                )
+                PlayVerticalDivider()
+                PlayStatColumn(
+                    top = RedBoxMarketplaceCatalog.formatDownloadCount(totalDownloads),
+                    bottom = "Downloads",
+                    modifier = Modifier.weight(1f)
+                )
+                PlayVerticalDivider()
+                PlayStatColumn(
+                    top = item.sizeLabel,
+                    bottom = "Size",
+                    modifier = Modifier.weight(1f)
+                )
+                PlayVerticalDivider()
+                PlayStatColumn(
+                    top = item.targetOs,
+                    bottom = "Guest OS",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // ================================================================
+            // PRIMARY DOWNLOAD / PROGRESS / POST-DOWNLOAD ACTION BUTTONS
+            // ================================================================
+            if (progress != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = RedBoxSurface,
+                    border = BorderStroke(1.dp, playGreen.copy(alpha = 0.4f))
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = statusText ?: "Downloading...",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = RedBoxTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onCancel) {
+                                Text("Cancel", color = RedBoxCrimson, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (progress >= 0f) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = playGreen,
+                                trackColor = RedBoxDivider
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = playGreen,
+                                trackColor = RedBoxDivider
+                            )
+                        }
+                    }
+                }
+            } else if (isDownloaded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = if (item.isIso) onExportDownloads else onCopyToSharedFolder,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = playGreen)
+                    ) {
+                        Icon(
+                            imageVector = if (item.isIso) Icons.Filled.SaveAlt else Icons.Filled.FolderShared,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (item.isIso) "Save ISO to Downloads" else "Send to VM Shared Folder",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = if (item.isIso) onCopyToSharedFolder else onExportDownloads,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, RedBoxCardBorder)
+                    ) {
+                        Text(
+                            text = if (item.isIso) "Copy to Shared Folder" else "Save to Downloads",
+                            fontSize = 12.sp,
+                            color = RedBoxTextPrimary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onDownload,
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, RedBoxCardBorder)
+                    ) {
+                        Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp), tint = RedBoxTextSecondary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Redownload", fontSize = 12.sp, color = RedBoxTextSecondary)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(25.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = playGreen)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Download  (${item.sizeLabel})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // ================================================================
+            // PLAY STORE PREVIEW HIGHLIGHT CARDS (HORIZONTAL CAROUSEL)
+            // ================================================================
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item.highlights.forEachIndexed { idx, highlight ->
+                    Surface(
+                        modifier = Modifier
+                            .width(185.dp)
+                            .height(100.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = RedBoxSurface,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            accent.copy(alpha = if (RedBoxIsDark) 0.22f else 0.12f),
+                                            RedBoxSurface
+                                        )
+                                    )
+                                )
+                                .padding(14.dp)
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Text(
+                                    text = "HIGHLIGHT #${idx + 1}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.sp,
+                                    color = accent
+                                )
+                                Text(
+                                    text = highlight,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RedBoxTextPrimary,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // ================================================================
+            // ABOUT THIS PROGRAM
+            // ================================================================
+            Text(
+                text = "About this program",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = RedBoxTextPrimary
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = item.description,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = RedBoxTextSecondary
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            // Category / OS Tags
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item.tags.forEach { tag ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = RedBoxChipBg,
+                        border = BorderStroke(1.dp, RedBoxChipBorder)
+                    ) {
+                        Text(
+                            text = tag,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider(color = RedBoxDivider)
+            Spacer(Modifier.height(20.dp))
+
+            // ================================================================
+            // RATINGS AND REVIEWS (CLASSIC PLAY STORE LAYOUT)
+            // ================================================================
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Ratings and reviews",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RedBoxTextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { showWriteReviewDialog = true },
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, playGreen.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Filled.RateReview, null, tint = playGreen, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Write a review", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = playGreen)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(104.dp)) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f", computedRating),
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = RedBoxTextPrimary
+                    )
+                    Row {
+                        val filled = computedRating.roundToInt().coerceIn(1, 5)
+                        (1..5).forEach { i ->
+                            Icon(
+                                imageVector = if (i <= filled) Icons.Filled.Star else Icons.Filled.StarOutline,
+                                contentDescription = null,
+                                tint = playGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "${allReviews.size} reviews",
+                        fontSize = 11.sp,
+                        color = RedBoxTextMuted
+                    )
+                }
+
+                Spacer(Modifier.width(16.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val breakdown = listOf(
+                        5 to 0.84f,
+                        4 to 0.11f,
+                        3 to 0.03f,
+                        2 to 0.01f,
+                        1 to 0.01f
+                    )
+                    breakdown.forEach { (star, ratio) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "$star",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = RedBoxTextSecondary,
+                                modifier = Modifier.width(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = playGreen,
+                                trackColor = RedBoxChipBg
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Individual Review Cards
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                allReviews.forEach { review ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = RedBoxSurface,
+                        border = BorderStroke(1.dp, RedBoxCardBorder)
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = review.author.firstOrNull()?.uppercase() ?: "R",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = accent
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = review.author,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = RedBoxTextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = review.date,
+                                    fontSize = 11.sp,
+                                    color = RedBoxTextMuted
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row {
+                                (1..5).forEach { star ->
+                                    Icon(
+                                        imageVector = if (star <= review.rating) Icons.Filled.Star else Icons.Filled.StarOutline,
+                                        contentDescription = null,
+                                        tint = if (star <= review.rating) playGreen else RedBoxTextMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = review.comment,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = RedBoxTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayStatColumn(
+    top: String,
+    bottom: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = top,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = RedBoxTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = bottom,
+            fontSize = 11.sp,
+            color = RedBoxTextSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun PlayVerticalDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(26.dp)
+            .background(RedBoxDivider)
+    )
+}
