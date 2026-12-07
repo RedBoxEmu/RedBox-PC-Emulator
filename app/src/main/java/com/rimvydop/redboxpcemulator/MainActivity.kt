@@ -36,6 +36,10 @@ import android.widget.Toast
 import android.graphics.BitmapFactory
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,9 +87,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.OutlinedButton
@@ -107,6 +113,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -119,9 +126,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -130,16 +141,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.rimvydop.redboxpcemulator.ui.theme.*
 import org.json.JSONArray
 import org.json.JSONObject
-import com.android.billingclient.api.BillingClient
-import com.android.billingclient.api.BillingClientStateListener
-import com.android.billingclient.api.BillingFlowParams
-import com.android.billingclient.api.BillingResult
-import com.android.billingclient.api.ConsumeParams
-import com.android.billingclient.api.ProductDetails
-import com.android.billingclient.api.Purchase
-import com.android.billingclient.api.PurchasesUpdatedListener
-import com.android.billingclient.api.QueryProductDetailsParams
-import com.android.billingclient.api.PendingPurchasesParams
+
+internal const val REDBOX_PAYPAL_DONATE_URL = "https://paypal.me/RimvydopLTU"
 
 internal object RedBoxSupportLog {
     private const val MAX_ENTRIES = 250
@@ -181,7 +184,7 @@ internal object RedBoxSupportLog {
 
         return buildString {
             appendLine("RedBox PC Emulator Support Log")
-            appendLine("App version: 1.3.0")
+            appendLine("App version: 1.4.0")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
@@ -193,32 +196,114 @@ internal object RedBoxSupportLog {
     }
 }
 
-class MainActivity : SDLActivity() {
-
-    private val donateProductId = "donate_4_99"
-    private var billingClient: BillingClient? = null
-    private var donateProductDetails: ProductDetails? = null
-
-    private val purchasesUpdatedListener = PurchasesUpdatedListener { billingResult, purchases ->
-        when (billingResult.responseCode) {
-            BillingClient.BillingResponseCode.OK -> {
-                purchases.orEmpty().forEach { purchase ->
-                    if (purchase.products.contains(donateProductId) &&
-                        purchase.purchaseState == Purchase.PurchaseState.PURCHASED
-                    ) {
-                        consumeDonationPurchase(purchase)
-                    }
-                }
-            }
-            BillingClient.BillingResponseCode.USER_CANCELED -> {
-                Log.d("RedBoxBilling", "Donation purchase canceled")
-            }
-            else -> {
-                Log.e("RedBoxBilling", "Purchase update failed: ${billingResult.debugMessage}")
-                Toast.makeText(this, "Google Play purchase failed: ${billingResult.debugMessage}", Toast.LENGTH_LONG).show()
-            }
+internal object RedBoxVmJsonCodec {
+    fun toJson(vm: VMModel): JSONObject =
+        JSONObject().apply {
+            put("name", vm.name)
+            put("architecture", vm.architecture)
+            put("ram", vm.ram)
+            put("cpuCores", vm.cpuCores)
+            put("diskImage", vm.diskImage)
+            put("diskImageName", vm.diskImageName)
+            put("isoImage", vm.isoImage)
+            put("isoImageName", vm.isoImageName)
+            put("driverIsoImage", vm.driverIsoImage)
+            put("driverIsoImageName", vm.driverIsoImageName)
+            put("sharedDiskImage", vm.sharedDiskImage)
+            put("sharedDiskImageName", vm.sharedDiskImageName)
+            put("sharedFolderEnabled", vm.sharedFolderEnabled)
+            put("sharedFolderLastFileName", vm.sharedFolderLastFileName)
+            put("performancePreset", vm.performancePreset)
+            put("cpuModel", vm.cpuModel)
+            put("cpuFlags", vm.cpuFlags)
+            put("tcgCache", vm.tcgCache)
+            put("multiThreadedTcg", vm.multiThreadedTcg)
+            put("machineType", vm.machineType)
+            put("diskInterface", vm.diskInterface)
+            put("displayAdapter", vm.displayAdapter)
+            put("threeDAcceleration", vm.threeDAcceleration)
+            put("networkEnabled", vm.networkEnabled)
+            put("networkAdapter", vm.networkAdapter)
+            put("networkMode", vm.networkMode)
+            put("qemuParams", vm.qemuParams)
+            put("biosDate", vm.biosDate)
+            put("soundCard", vm.soundCard)
+            put("audioBackend", vm.audioBackend)
+            put("bootPriority", vm.bootPriority)
+            put("firmwareMode", vm.firmwareMode)
+            put("highPriority", vm.highPriority)
+            put("graphicsEngine", vm.graphicsEngine)
+            // v1.4.0 fields
+            put("usbController", vm.usbController)
+            put("pointerMode", vm.pointerMode)
+            put("disableHpet", vm.disableHpet)
+            put("virtioIoThread", vm.virtioIoThread)
+            put("bigCorePinning", vm.bigCorePinning)
+            put("portForwards", vm.portForwards)
         }
-    }
+
+    fun toExportJson(vm: VMModel): JSONObject =
+        toJson(
+            vm.copy(
+                // Clear device-scoped Android SAF content:// URIs so exported presets
+                // cleanly import on any device without SecurityExceptions.
+                diskImage = if (vm.diskImage.startsWith("content://")) "" else vm.diskImage,
+                isoImage = if (vm.isoImage.startsWith("content://")) "" else vm.isoImage,
+                driverIsoImage = if (vm.driverIsoImage.startsWith("content://")) "" else vm.driverIsoImage,
+                sharedDiskImage = if (vm.sharedDiskImage.startsWith("content://")) "" else vm.sharedDiskImage
+            )
+        ).apply {
+            put("redboxConfigVersion", "1.4.0")
+        }
+
+    fun fromJson(json: JSONObject): VMModel =
+        VMModel(
+            name = json.optString("name", "Virtual Machine").trim().ifEmpty { "Virtual Machine" },
+            architecture = json.optString("architecture", "x86_64"),
+            ram = json.optString("ram", "1024 MB"),
+            cpuCores = json.optString("cpuCores", "1"),
+            diskImage = json.optString("diskImage", ""),
+            diskImageName = json.optString("diskImageName", ""),
+            isoImage = json.optString("isoImage", ""),
+            isoImageName = json.optString("isoImageName", ""),
+            driverIsoImage = json.optString("driverIsoImage", ""),
+            driverIsoImageName = json.optString("driverIsoImageName", ""),
+            sharedDiskImage = json.optString("sharedDiskImage", ""),
+            sharedDiskImageName = json.optString("sharedDiskImageName", ""),
+            sharedFolderEnabled = json.optBoolean("sharedFolderEnabled", false),
+            sharedFolderLastFileName = json.optString("sharedFolderLastFileName", ""),
+            performancePreset = json.optString("performancePreset", "Balanced"),
+            cpuModel = json.optString("cpuModel", "Default"),
+            cpuFlags = json.optString("cpuFlags", ""),
+            tcgCache = json.optString("tcgCache", "256 MB"),
+            multiThreadedTcg = json.optBoolean("multiThreadedTcg", true),
+            machineType = json.optString("machineType", "pc"),
+            diskInterface = json.optString("diskInterface", "AHCI").let {
+                if (it == "VirtIO") "VirtIO Block" else it
+            },
+            displayAdapter = json.optString("displayAdapter", "Standard VGA"),
+            threeDAcceleration = json.optBoolean("threeDAcceleration", false),
+            graphicsEngine = json.optString("graphicsEngine", "RGE"),
+            networkEnabled = json.optBoolean("networkEnabled", true),
+            networkAdapter = json.optString("networkAdapter", "Realtek RTL8139"),
+            networkMode = json.optString("networkMode", "User (NAT)"),
+            qemuParams = json.optString("qemuParams", ""),
+            biosDate = json.optString("biosDate", "Default"),
+            soundCard = json.optString("soundCard", "Intel HDA"),
+            audioBackend = json.optString("audioBackend", "Default"),
+            bootPriority = json.optString("bootPriority", "Hard Disk First"),
+            firmwareMode = json.optString("firmwareMode", "Legacy BIOS"),
+            highPriority = json.optBoolean("highPriority", false),
+            usbController = json.optString("usbController", "XHCI"),
+            pointerMode = json.optString("pointerMode", "Tablet"),
+            disableHpet = json.optBoolean("disableHpet", true),
+            virtioIoThread = json.optBoolean("virtioIoThread", true),
+            bigCorePinning = json.optBoolean("bigCorePinning", true),
+            portForwards = json.optString("portForwards", "")
+        )
+}
+
+class MainActivity : SDLActivity() {
 
     @Volatile
     private var redBoxVmScreenVisible = false
@@ -234,6 +319,11 @@ class MainActivity : SDLActivity() {
      */
     private var qemuSessionEndedCallback: ((String) -> Unit)? = null
 
+    // v1.4.0: Real RGE v2 guest telemetry pushed from :qemu process
+    private var liveRgeFps by mutableIntStateOf(0)
+    private var liveRgeGuestWidth by mutableIntStateOf(0)
+    private var liveRgeGuestHeight by mutableIntStateOf(0)
+
     private val qemuReplyHandler =
         object : Handler(Looper.getMainLooper()) {
 
@@ -243,10 +333,12 @@ class MainActivity : SDLActivity() {
                         QemuIpc.KEY_STATUS
                     ) ?: ""
 
-                Log.d(
-                    "RedBoxQemuIPC",
-                    "Reply from :qemu process: what=${message.what}, status=$status"
-                )
+                if (message.what != QemuIpc.MSG_RGE_TELEMETRY) {
+                    Log.d(
+                        "RedBoxQemuIPC",
+                        "Reply from :qemu process: what=${message.what}, status=$status"
+                    )
+                }
 
                 when (message.what) {
                     QemuIpc.MSG_VM_STARTING,
@@ -255,8 +347,17 @@ class MainActivity : SDLActivity() {
                         // The isolated QEMU process is still active.
                     }
 
+                    QemuIpc.MSG_RGE_TELEMETRY -> {
+                        liveRgeFps = message.data.getInt(QemuIpc.KEY_RGE_LIVE_FPS, 0)
+                        liveRgeGuestWidth = message.data.getInt(QemuIpc.KEY_RGE_GUEST_WIDTH, 0)
+                        liveRgeGuestHeight = message.data.getInt(QemuIpc.KEY_RGE_GUEST_HEIGHT, 0)
+                    }
+
                     QemuIpc.MSG_VM_STOPPED -> {
                         qemuProcessActive.set(false)
+                        liveRgeFps = 0
+                        liveRgeGuestWidth = 0
+                        liveRgeGuestHeight = 0
 
                         val callback = qemuSessionEndedCallback
                         qemuSessionEndedCallback = null
@@ -270,6 +371,9 @@ class MainActivity : SDLActivity() {
 
                     QemuIpc.MSG_VM_ERROR -> {
                         qemuProcessActive.set(false)
+                        liveRgeFps = 0
+                        liveRgeGuestWidth = 0
+                        liveRgeGuestHeight = 0
 
                         val callback = qemuSessionEndedCallback
                         qemuSessionEndedCallback = null
@@ -322,6 +426,9 @@ class MainActivity : SDLActivity() {
                 qemuServiceMessenger = null
                 qemuServiceBound = false
                 qemuProcessActive.set(false)
+                liveRgeFps = 0
+                liveRgeGuestWidth = 0
+                liveRgeGuestHeight = 0
 
                 // Part 2L.1 fallback if the old :qemu PID dies before its
                 // MSG_VM_STOPPED Binder reply reaches the UI process.
@@ -464,6 +571,14 @@ class MainActivity : SDLActivity() {
     private external fun nativeQemuStatus(): String
     private external fun nativeQemuStop(): Boolean
     private external fun nativeConfigureNetwork(resolvConfPath: String)
+    private external fun nativeConfigureV14Performance(
+        usbController: String,
+        pointerMode: String,
+        disableHpet: Boolean,
+        virtioIoThread: Boolean,
+        bigCorePinning: Boolean,
+        portForwards: String
+    )
     private external fun nativeQemuStart(
         ramMb: Int,
         cpuCores: Int,
@@ -514,6 +629,62 @@ class MainActivity : SDLActivity() {
         deltaX: Int,
         deltaY: Int
     ): Boolean
+
+    private external fun nativeQemuMouseAbs(
+        xNorm: Int,
+        yNorm: Int
+    ): Boolean
+
+    /**
+     * v1.4.0: Direct Touch / Absolute Pointer (usb-tablet) IPC.
+     * Coordinates are normalized 0..32767 across the guest framebuffer.
+     */
+    fun moveRedBoxMouseAbsolute(
+        xNorm: Int,
+        yNorm: Int
+    ) {
+        if (!qemuProcessActive.get()) {
+            return
+        }
+
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuServiceBound || serviceMessenger == null) {
+            return
+        }
+
+        try {
+            val message = Message.obtain(null, QemuIpc.MSG_MOUSE_ABS).apply {
+                data = Bundle().apply {
+                    putInt(QemuIpc.KEY_MOUSE_ABS_X, xNorm.coerceIn(0, 32767))
+                    putInt(QemuIpc.KEY_MOUSE_ABS_Y, yNorm.coerceIn(0, 32767))
+                }
+            }
+            serviceMessenger.send(message)
+        } catch (error: RemoteException) {
+            Log.e("RedBoxQemuIPC", "Failed to send absolute mouse position to :qemu process", error)
+        }
+    }
+
+    /**
+     * v1.4.0: Dynamically update the RGE v2 refresh rate cap (0 = Auto 60Hz, or 30/60/120 Hz).
+     */
+    fun setRgeRefreshRate(hz: Int) {
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuServiceBound || serviceMessenger == null) {
+            return
+        }
+
+        try {
+            val message = Message.obtain(null, QemuIpc.MSG_SET_RGE_FPS).apply {
+                data = Bundle().apply {
+                    putInt(QemuIpc.KEY_RGE_TARGET_FPS, hz)
+                }
+            }
+            serviceMessenger.send(message)
+        } catch (error: RemoteException) {
+            Log.e("RedBoxQemuIPC", "Failed to send RGE FPS cap to :qemu process", error)
+        }
+    }
 
     fun moveRedBoxMouse(
         deltaX: Float,
@@ -911,86 +1082,9 @@ class MainActivity : SDLActivity() {
             .apply()
     }
 
-    private fun vmToJson(vm: VMModel): JSONObject =
-        JSONObject().apply {
-            put("name", vm.name)
-            put("architecture", vm.architecture)
-            put("ram", vm.ram)
-            put("cpuCores", vm.cpuCores)
-            put("diskImage", vm.diskImage)
-            put("diskImageName", vm.diskImageName)
-            put("isoImage", vm.isoImage)
-            put("isoImageName", vm.isoImageName)
-            put("driverIsoImage", vm.driverIsoImage)
-            put("driverIsoImageName", vm.driverIsoImageName)
-            put("sharedDiskImage", vm.sharedDiskImage)
-            put("sharedDiskImageName", vm.sharedDiskImageName)
-            put("sharedFolderEnabled", vm.sharedFolderEnabled)
-            put("sharedFolderLastFileName", vm.sharedFolderLastFileName)
-            put("performancePreset", vm.performancePreset)
-            put("cpuModel", vm.cpuModel)
-            put("cpuFlags", vm.cpuFlags)
-            put("tcgCache", vm.tcgCache)
-            put("multiThreadedTcg", vm.multiThreadedTcg)
-            put("machineType", vm.machineType)
-            put("diskInterface", vm.diskInterface)
-            put("displayAdapter", vm.displayAdapter)
-            put("threeDAcceleration", vm.threeDAcceleration)
-            put("networkEnabled", vm.networkEnabled)
-            put("networkAdapter", vm.networkAdapter)
-            put("networkMode", vm.networkMode)
-            put("qemuParams", vm.qemuParams)
-            put("biosDate", vm.biosDate)
-            put("soundCard", vm.soundCard)
-            put("audioBackend", vm.audioBackend)
-            put("bootPriority", vm.bootPriority)
-            put("firmwareMode", vm.firmwareMode)
-            put("highPriority", vm.highPriority)
-            put("graphicsEngine", vm.graphicsEngine)
-        }
+    private fun vmToJson(vm: VMModel): JSONObject = RedBoxVmJsonCodec.toJson(vm)
 
-    private fun jsonToVM(json: JSONObject): VMModel =
-        VMModel(
-            name = json.optString("name", "Virtual Machine"),
-            architecture = json.optString("architecture", "x86_64"),
-            ram = json.optString("ram", "1024 MB"),
-            cpuCores = json.optString("cpuCores", "1"),
-            diskImage = json.optString("diskImage", ""),
-            diskImageName = json.optString("diskImageName", ""),
-            isoImage = json.optString("isoImage", ""),
-            isoImageName = json.optString("isoImageName", ""),
-            driverIsoImage = json.optString("driverIsoImage", ""),
-            driverIsoImageName = json.optString("driverIsoImageName", ""),
-            sharedDiskImage = json.optString("sharedDiskImage", ""),
-            sharedDiskImageName = json.optString("sharedDiskImageName", ""),
-            sharedFolderEnabled = json.optBoolean("sharedFolderEnabled", false),
-            sharedFolderLastFileName =
-                json.optString("sharedFolderLastFileName", ""),
-            performancePreset = json.optString("performancePreset", "Balanced"),
-            cpuModel = json.optString("cpuModel", "Default"),
-            cpuFlags = json.optString("cpuFlags", ""),
-            tcgCache = json.optString("tcgCache", "256 MB"),
-            multiThreadedTcg = json.optBoolean("multiThreadedTcg", true),
-            machineType = json.optString("machineType", "pc"),
-            diskInterface =
-                json.optString("diskInterface", "AHCI").let {
-                    if (it == "VirtIO") "VirtIO Block" else it
-                },
-            displayAdapter = json.optString("displayAdapter", "Standard VGA"),
-            threeDAcceleration = json.optBoolean("threeDAcceleration", false),
-            graphicsEngine = json.optString("graphicsEngine", "RGE"),
-            networkEnabled = json.optBoolean("networkEnabled", true),
-            networkAdapter =
-                json.optString("networkAdapter", "Realtek RTL8139"),
-            networkMode = json.optString("networkMode", "User (NAT)"),
-            qemuParams = json.optString("qemuParams", ""),
-            biosDate = json.optString("biosDate", "Default"),
-            soundCard = json.optString("soundCard", "Intel HDA"),
-            audioBackend = json.optString("audioBackend", "Default"),
-            bootPriority = json.optString("bootPriority", "Hard Disk First"),
-            firmwareMode = json.optString("firmwareMode", "Legacy BIOS"),
-            highPriority = json.optBoolean("highPriority", false)
-        )
+    private fun jsonToVM(json: JSONObject): VMModel = RedBoxVmJsonCodec.fromJson(json)
 
     private fun saveVMLibrary(vms: List<VMModel>) {
         val array = JSONArray()
@@ -1210,6 +1304,17 @@ class MainActivity : SDLActivity() {
     fun clickRedBoxMouse() {
         sendRedBoxMouseButton(button = 0, down = true)
         sendRedBoxMouseButton(button = 0, down = false)
+    }
+
+    /**
+     * v1.4.0: Two-finger tap right-click for the VM touch surface.
+     */
+    fun rightClickRedBoxMouse() {
+        sendRedBoxMouseButton(button = 2, down = true)
+        mainHandler.postDelayed(
+            { sendRedBoxMouseButton(button = 2, down = false) },
+            45L
+        )
     }
 
     fun sendRedBoxMouseButton(
@@ -1486,110 +1591,21 @@ class MainActivity : SDLActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun setupBilling() {
-        billingClient = BillingClient.newBuilder(this)
-            .setListener(purchasesUpdatedListener)
-            .enablePendingPurchases(
-                PendingPurchasesParams.newBuilder()
-                    .enableOneTimeProducts()
-                    .build()
-            )
-            .enableAutoServiceReconnection()
-            .build()
-
-        billingClient?.startConnection(object : BillingClientStateListener {
-            override fun onBillingSetupFinished(billingResult: BillingResult) {
-                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                    Log.d("RedBoxBilling", "Google Play Billing connected")
-                    queryDonationProduct()
-                } else {
-                    Log.e("RedBoxBilling", "Billing setup failed: ${billingResult.debugMessage}")
-                }
+    private fun openPayPalDonation() {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(REDBOX_PAYPAL_DONATE_URL)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-
-            override fun onBillingServiceDisconnected() {
-                Log.w("RedBoxBilling", "Google Play Billing disconnected")
-            }
-        })
-    }
-
-    private fun queryDonationProduct(onReady: (() -> Unit)? = null) {
-        val client = billingClient ?: return
-        if (!client.isReady) return
-
-        val product = QueryProductDetailsParams.Product.newBuilder()
-            .setProductId(donateProductId)
-            .setProductType(BillingClient.ProductType.INAPP)
-            .build()
-
-        val params = QueryProductDetailsParams.newBuilder()
-            .setProductList(listOf(product))
-            .build()
-
-        client.queryProductDetailsAsync(params) { billingResult, queryResult ->
-            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                donateProductDetails = queryResult.productDetailsList.firstOrNull()
-                if (donateProductDetails != null) onReady?.invoke()
-            } else {
-                Log.e("RedBoxBilling", "Could not load donation product: ${billingResult.debugMessage}")
-            }
-        }
-    }
-
-    private fun launchDonation() {
-        val client = billingClient
-        if (client == null || !client.isReady) {
-            Toast.makeText(this, "Google Play Billing is connecting. Try again in a moment.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val details = donateProductDetails
-        if (details == null) {
-            queryDonationProduct { launchDonation() }
-            Toast.makeText(this, "Loading donation...", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val offer = details.oneTimePurchaseOfferDetailsList?.firstOrNull()
-        if (offer == null) {
-            Toast.makeText(this, "Donation is not available yet.", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        val offerToken = offer.offerToken
-        if (offerToken.isNullOrBlank()) {
-            Toast.makeText(this, "Donation offer is not available yet.", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-            .setProductDetails(details)
-            .setOfferToken(offerToken)
-            .build()
-
-        val flowParams = BillingFlowParams.newBuilder()
-            .setProductDetailsParamsList(listOf(productParams))
-            .build()
-
-        val result = client.launchBillingFlow(this, flowParams)
-        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-            Toast.makeText(this, "Could not open Google Play purchase: ${result.debugMessage}", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun consumeDonationPurchase(purchase: Purchase) {
-        val client = billingClient ?: return
-        val params = ConsumeParams.newBuilder()
-            .setPurchaseToken(purchase.purchaseToken)
-            .build()
-
-        client.consumeAsync(params) { billingResult, _ ->
-            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                Toast.makeText(this, "Thank you for supporting RedBox!", Toast.LENGTH_LONG).show()
-                Log.d("RedBoxBilling", "Donation purchase consumed successfully")
-            } else {
-                Log.e("RedBoxBilling", "Could not consume donation: ${billingResult.debugMessage}")
-            }
+            startActivity(intent)
+            RedBoxSupportLog.add("Opened PayPal.Me donation page in external browser")
+        } catch (error: Exception) {
+            Log.e("RedBoxDonate", "Unable to open PayPal.Me link", error)
+            Toast.makeText(
+                this,
+                "Unable to open browser for PayPal.Me",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -1597,7 +1613,6 @@ class MainActivity : SDLActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        setupBilling()
         bindFreshQemuService()
 
         val nativeMessage = stringFromJNI()
@@ -1605,7 +1620,7 @@ class MainActivity : SDLActivity() {
 
         val qemuStatus = nativeQemuStatus()
         Log.d("RedBoxQEMU", qemuStatus)
-        RedBoxSupportLog.add("RedBox 1.3.0 started; native QEMU status: $qemuStatus")
+        RedBoxSupportLog.add("RedBox 1.4.0 started; native QEMU status: $qemuStatus")
 
         // Stage 5B: load/migrate first, then expose the complete VM library.
         loadSavedVM()
@@ -1615,13 +1630,16 @@ class MainActivity : SDLActivity() {
             RedBoxApp(
                 qemuStatus = qemuStatus,
                 initialVMs = savedVMs,
+                rgeLiveFps = liveRgeFps,
+                rgeGuestWidth = liveRgeGuestWidth,
+                rgeGuestHeight = liveRgeGuestHeight,
                 onVMLibrarySaved = { vms ->
                     saveVMLibrary(vms)
 
                     // Keep the old single-VM slot as a development fallback.
                     vms.firstOrNull()?.let { saveLegacyVM(it) }
                 },
-                onDonate = { launchDonation() },
+                onDonate = { openPayPalDonation() },
                 onStopQemu = {
                     val serviceMessenger = qemuServiceMessenger
 
@@ -1667,6 +1685,10 @@ class MainActivity : SDLActivity() {
                             File(filesDir, "redbox_shared").mkdirs()
                         }
 
+                        liveRgeFps = 0
+                        liveRgeGuestWidth = 0
+                        liveRgeGuestHeight = 0
+
                         val data = Bundle().apply {
                             putInt(QemuIpc.KEY_RAM_MB, ramMb)
                             putInt(QemuIpc.KEY_CPU_CORES, cpuCores)
@@ -1695,6 +1717,13 @@ class MainActivity : SDLActivity() {
                             putString("boot_priority", vm.bootPriority)
                             putString("firmware_mode", vm.firmwareMode)
                             putBoolean("high_priority", vm.highPriority)
+                            // v1.4.0 performance & control keys
+                            putString(QemuIpc.KEY_USB_CONTROLLER, vm.usbController)
+                            putString(QemuIpc.KEY_POINTER_MODE, vm.pointerMode)
+                            putBoolean(QemuIpc.KEY_DISABLE_HPET, vm.disableHpet)
+                            putBoolean(QemuIpc.KEY_VIRTIO_IOTHREAD, vm.virtioIoThread)
+                            putBoolean(QemuIpc.KEY_BIG_CORE_PINNING, vm.bigCorePinning)
+                            putString(QemuIpc.KEY_PORT_FORWARDS, vm.portForwards)
                         }
 
                         val message = Message.obtain(null, QemuIpc.MSG_START_VM)
@@ -1762,9 +1791,6 @@ class MainActivity : SDLActivity() {
             return
         }
 
-        billingClient?.endConnection()
-        billingClient = null
-
         if (qemuServiceBound) {
             try {
                 unbindService(
@@ -1792,6 +1818,9 @@ class MainActivity : SDLActivity() {
 fun RedBoxApp(
     qemuStatus: String,
     initialVMs: List<VMModel>,
+    rgeLiveFps: Int = 0,
+    rgeGuestWidth: Int = 0,
+    rgeGuestHeight: Int = 0,
     onVMLibrarySaved: (List<VMModel>) -> Unit,
     onDonate: () -> Unit,
     onStopQemu: () -> Boolean,
@@ -1801,6 +1830,9 @@ fun RedBoxApp(
     var showEditVM by rememberSaveable { mutableStateOf(false) }
     var showVMDetails by rememberSaveable { mutableStateOf(false) }
     var showVMScreen by rememberSaveable { mutableStateOf(false) }
+    var showAiAssistant by rememberSaveable { mutableStateOf(false) }
+    var aiFocusSelectedVm by rememberSaveable { mutableStateOf(false) }
+    var aiAutoAuditFocusedVm by rememberSaveable { mutableStateOf(false) }
     var showDeleteVMConfirmation by rememberSaveable { mutableStateOf(false) }
     var showDuplicateVMDialog by rememberSaveable { mutableStateOf(false) }
     var duplicateVMName by rememberSaveable { mutableStateOf("") }
@@ -1996,6 +2028,66 @@ fun RedBoxApp(
         }
     }
 
+    // v1.4.0: Export VM Configuration (.json)
+    val exportVmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
+        if (uri != null && vm != null) {
+            try {
+                val jsonText = RedBoxVmJsonCodec.toExportJson(vm).toString(2)
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(jsonText.toByteArray(Charsets.UTF_8))
+                }
+                RedBoxSupportLog.add("Exported VM config '${vm.name}' to JSON")
+                Toast.makeText(
+                    context,
+                    "Exported '${vm.name}' config (.json)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } catch (error: Exception) {
+                Log.e("RedBoxStorage", "Failed to export VM config", error)
+                Toast.makeText(
+                    context,
+                    "Export failed: ${error.message ?: "Unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    // v1.4.0: Import VM Configuration (.json)
+    val importVmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val rawJson = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                } ?: throw IOException("Could not read selected file")
+                val importedVm = RedBoxVmJsonCodec.fromJson(JSONObject(rawJson))
+                val updatedLibrary = savedVMs + importedVm
+                savedVMs = updatedLibrary
+                onVMLibrarySaved(updatedLibrary)
+                rememberSelectedVM(updatedLibrary.lastIndex)
+                showVMDetails = true
+                RedBoxSupportLog.add("Imported VM config '${importedVm.name}' from JSON")
+                Toast.makeText(
+                    context,
+                    "Imported '${importedVm.name}' — attach disk/ISO if needed",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (error: Exception) {
+                Log.e("RedBoxStorage", "Failed to import VM config", error)
+                Toast.makeText(
+                    context,
+                    "Invalid RedBox VM JSON file",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     var qemuRuntimeStatus by rememberSaveable {
         mutableStateOf("")
     }
@@ -2032,6 +2124,10 @@ fun RedBoxApp(
      */
     BackHandler(enabled = true) {
         when {
+            showAiAssistant -> {
+                showAiAssistant = false
+            }
+
             showDuplicateVMDialog -> {
                 showDuplicateVMDialog = false
             }
@@ -2069,6 +2165,20 @@ fun RedBoxApp(
                 )
             }
         }
+    }
+
+    if (showAiAssistant) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+            RedBoxAiAssistantScreen(
+                savedVMs = savedVMs,
+                focusedVM = if (aiFocusSelectedVm) selectedVM else null,
+                autoAuditFocusedVm = aiAutoAuditFocusedVm,
+                onBack = {
+                    showAiAssistant = false
+                }
+            )
+        }
+        return
     }
 
     if (showCreateVM) {
@@ -2136,6 +2246,9 @@ fun RedBoxApp(
             vm = selectedVM,
             darkTheme = darkTheme,
             themePack = activeThemePack,
+            rgeLiveFps = rgeLiveFps,
+            rgeGuestWidth = rgeGuestWidth,
+            rgeGuestHeight = rgeGuestHeight,
             onChangePrimaryIso = {
                 primaryIsoPicker.launch(arrayOf("application/x-iso9660-image", "application/octet-stream", "*/*"))
             },
@@ -2258,6 +2371,19 @@ fun RedBoxApp(
             onDuplicateVM = {
                 duplicateVMName = "${selectedVM.name} Copy"
                 showDuplicateVMDialog = true
+            },
+            onExportVM = {
+                val safeSlug = selectedVM.name
+                    .trim()
+                    .replace(Regex("""[^A-Za-z0-9._-]+"""), "_")
+                    .trim('_')
+                    .ifEmpty { "RedBox_VM" }
+                exportVmLauncher.launch("$safeSlug.redbox.json")
+            },
+            onAskAi = {
+                aiFocusSelectedVm = true
+                aiAutoAuditFocusedVm = true
+                showAiAssistant = true
             },
             onChangePrimaryIso = {
                 if (!isVMRunning) {
@@ -2485,6 +2611,34 @@ fun RedBoxApp(
         Scaffold(
             containerColor =
                 MaterialTheme.colorScheme.background,
+            floatingActionButton = {
+                if (selectedTab == 0) {
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            aiFocusSelectedVm = false
+                            aiAutoAuditFocusedVm = false
+                            showAiAssistant = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = RoundedCornerShape(18.dp),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "RedBox AI Assistant",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "RedBox AI",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    )
+                }
+            },
             bottomBar = {
                 RedBoxBottomBar(
                     selectedTab = selectedTab,
@@ -2532,6 +2686,9 @@ fun RedBoxApp(
                     onCreateVM = {
                         showCreateVM = true
                     },
+                    onImportVM = {
+                        importVmLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
                     onVMClick = { index ->
                         if (index in savedVMs.indices) {
                             rememberSelectedVM(index)
@@ -2565,6 +2722,11 @@ fun RedBoxApp(
                     profileName = profileName,
                     profileAvatarUri = profileAvatarUri,
                     onDonate = onDonate,
+                    onOpenAiAssistant = {
+                        aiFocusSelectedVm = false
+                        aiAutoAuditFocusedVm = false
+                        showAiAssistant = true
+                    },
                     onProfileAvatarChanged = { newUri ->
                         profileAvatarUri = newUri
                         profilePreferences
@@ -2765,29 +2927,12 @@ private fun RedBoxBottomBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = icons[index],
-                                contentDescription = label,
-                                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(iconSize)
-                            )
-                            if (index == 2) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFF01875F),
-                                    modifier = Modifier.offset(x = 9.dp, y = (-4).dp)
-                                ) {
-                                    Text(
-                                        text = "NEW",
-                                        fontSize = 7.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                    )
-                                }
-                            }
-                        }
+                        Icon(
+                            imageVector = icons[index],
+                            contentDescription = label,
+                            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(iconSize)
+                        )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = label,
@@ -3966,6 +4111,50 @@ private fun ShopPreviewCard(
     }
 }
 
+private fun formatSharedFileSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+private fun exportSharedFileToDownloads(context: Context, sourceFile: File): Boolean {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/RedBox Shared")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: return false
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        } else {
+            @Suppress("DEPRECATION")
+            val downloadsDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "RedBox Shared"
+            )
+            downloadsDir.mkdirs()
+            val target = File(downloadsDir, sourceFile.name)
+            sourceFile.copyTo(target, overwrite = true)
+            true
+        }
+    } catch (error: Exception) {
+        Log.e("RedBoxSharedFolder", "Failed to export shared file: ${sourceFile.name}", error)
+        false
+    }
+}
+
 @Composable
 private fun RedBoxFilesMaterial(
     modifier: Modifier,
@@ -3973,6 +4162,69 @@ private fun RedBoxFilesMaterial(
     selectedFilter: String,
     onFilterChanged: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sharedDir = remember(context) {
+        File(context.filesDir, "redbox_shared").apply { mkdirs() }
+    }
+    var sharedRefreshTick by remember { mutableIntStateOf(0) }
+    var sharedFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var isCopyingSharedFile by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sharedRefreshTick) {
+        sharedFiles = withContext(Dispatchers.IO) {
+            sharedDir.mkdirs()
+            sharedDir.listFiles()
+                ?.filter { it.isFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?: emptyList()
+        }
+    }
+
+    val addSharedFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            isCopyingSharedFile = true
+            scope.launch {
+                val copiedName = withContext(Dispatchers.IO) {
+                    try {
+                        val rawName = context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (cursor.moveToFirst() && idx >= 0) cursor.getString(idx) else null
+                        } ?: "shared_file_${System.currentTimeMillis()}"
+                        val cleanName = rawName.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank {
+                            "shared_file_${System.currentTimeMillis()}"
+                        }
+                        sharedDir.mkdirs()
+                        val target = File(sharedDir, cleanName)
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { out -> input.copyTo(out) }
+                        } ?: return@withContext null
+                        cleanName
+                    } catch (error: Exception) {
+                        Log.e("RedBoxSharedFolder", "Failed to import file into redbox_shared", error)
+                        null
+                    }
+                }
+                isCopyingSharedFile = false
+                if (copiedName != null) {
+                    sharedRefreshTick++
+                    RedBoxSupportLog.add("Added '$copiedName' to RedBox Shared Folder")
+                    Toast.makeText(context, "Added '$copiedName' to Shared Folder", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Could not add file to Shared Folder", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -3991,7 +4243,7 @@ private fun RedBoxFilesMaterial(
         Spacer(modifier = Modifier.height(5.dp))
 
         Text(
-            text = "Disk images and ISO files",
+            text = "Disk images, ISOs & Two-Way Shared Folder",
             color =
                 MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp
@@ -3999,9 +4251,9 @@ private fun RedBoxFilesMaterial(
 
         Spacer(modifier = Modifier.height(14.dp))
         RedBoxSectionBanner(
-            eyebrow = "DISK LIBRARY",
+            eyebrow = "DISK & SHARED LIBRARY",
             title = "Your operating system media",
-            description = "Browse ISO images and virtual disks for your machines."
+            description = "Manage virtual disks, ISOs, and exchange files two-way with your guest PC."
         )
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -4050,7 +4302,192 @@ private fun RedBoxFilesMaterial(
             icon = Icons.Default.Album
         )
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // ====================================================================
+        // v1.4.0: TWO-WAY SHARED FOLDER MANAGER (redbox_shared)
+        // ====================================================================
+        val totalSharedBytes = sharedFiles.sumOf { it.length() }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, RedBoxCardBorder)
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = RedBoxCyan.copy(alpha = 0.14f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderShared,
+                                    contentDescription = null,
+                                    tint = RedBoxCyan,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "RedBox Shared Folder",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Text(
+                                text = "${sharedFiles.size} file${if (sharedFiles.size == 1) "" else "s"} \u2022 ${formatSharedFileSize(totalSharedBytes)}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = { sharedRefreshTick++ }) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh Shared Folder",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Files placed here appear as a virtual drive inside VMs with Shared Folder enabled. Export files saved by your VM directly to Android Downloads.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = { addSharedFileLauncher.launch(arrayOf("*/*")) },
+                    enabled = !isCopyingSharedFile,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isCopyingSharedFile) "Copying file..." else "Add File from Android")
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (sharedFiles.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    ) {
+                        Text(
+                            text = "Shared Folder is empty. Tap \"Add File from Android\" or download drivers/apps from the VMs Marketplace.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sharedFiles.forEach { file ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = RedBoxSurfaceElevated,
+                                border = BorderStroke(1.dp, RedBoxCardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.InsertDriveFile,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.name,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatSharedFileSize(file.length()),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    exportSharedFileToDownloads(context, file)
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) "Exported '${file.name}' to Downloads/RedBox Shared"
+                                                    else "Could not export '${file.name}'",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FileDownload,
+                                            contentDescription = "Export to Downloads",
+                                            tint = RedBoxCyan,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val deleted = withContext(Dispatchers.IO) { file.delete() }
+                                                if (deleted) {
+                                                    sharedRefreshTick++
+                                                    Toast.makeText(context, "Deleted '${file.name}'", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete file",
+                                            tint = Color(0xFFEF5350),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -4070,7 +4507,7 @@ private fun RedBoxFilesMaterial(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = ".img  \u2022  .qcow2  \u2022  .vhd  \u2022  .iso",
+                    text = ".img  \u2022  .qcow2  \u2022  .vhd  \u2022  .iso  \u2022  .redbox.json",
                     color =
                         MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
@@ -4205,6 +4642,7 @@ private fun RedBoxSettingsMaterial(
     profileName: String,
     profileAvatarUri: String,
     onDonate: () -> Unit,
+    onOpenAiAssistant: () -> Unit = {},
     onProfileAvatarChanged: (String) -> Unit,
     onProfileNameChanged: (String) -> Unit
 ) {
@@ -4396,8 +4834,8 @@ private fun RedBoxSettingsMaterial(
             title = { Text("About RedBox") },
             text = {
                 Text(
-                    "RedBox PC Emulator\nVersion 1.3.0\n\n" +
-                            "A QEMU-based PC emulator for Android.\n\n" +
+                    "RedBox PC Emulator\nVersion 1.4.0\n\n" +
+                            "A QEMU-based PC emulator for Android with RGE v2 Turbo Engine.\n\n" +
                             "Run. Explore. Create."
                 )
             },
@@ -4412,31 +4850,35 @@ private fun RedBoxSettingsMaterial(
     if (showWhatsNewDialog) {
         AlertDialog(
             onDismissRequest = { showWhatsNewDialog = false },
-            title = { Text("What's New in v1.3.0") },
+            title = { Text("What's New in v1.4.0") },
             text = {
                 Column(
                     modifier = Modifier
                         .height(440.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Text("Version 1.3.0 \u2014 RedBox VMs Marketplace, Theme Pack 1, Customizable Toolbar & Speed Boost", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Welcome to RedBox 1.3.0! Packed with our new Play Store-inspired VMs Marketplace, fully customizable VM toolbar, multi-core speed upgrades, Theme Pack 1, and completely fixed Light Mode.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Version 1.4.0 \u2014 Performance & Control Update", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("A massive native engine, graphics, and control upgrade engineered for smoother Windows, Linux, and retro PC emulation on Android.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("\uD83D\uDED2 RedBox VMs Marketplace (Live!)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Browse and download guest VirtIO drivers, retro games (Freedoom, OpenTTD, Chocolate Doom, SuperTux), classic Firefox releases (2.0, 3.6, 52 ESR, 115 ESR), and essential PC utilities with download counters, user reviews, and one-tap Shared Folder transfer.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\u26A1 Native QEMU Turbo Optimizations", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Event-driven USB 3.0 (qemu-xhci) eliminates legacy 1,000 Hz USB polling overhead (with UHCI fallback for Windows XP/7), HPET Off + RTC driftfix, VirtIO SCSI with dedicated disk IOThread, ARM64 big.LITTLE core pinning + Android ADPF Performance Hints, optional None (Max Speed) audio, 40 ms SDL audio buffering, and SLIRP Port Forwarding.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83D\uDEE0\uFE0F Customizable VM Toolbar + CD-ROM, Logs & Screenshots", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Reorder or hide any running VM toolbar button to fit your workflow, plus brand-new CD-ROM drive switching, live QEMU/RGE log viewer, and instant PNG screenshots saved to Pictures/RedBox Screenshots.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83C\uDFAE RGE v2 Dirty-Rect Graphics Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Only changed framebuffer regions are ARM NEON-converted into a persistent RGBA shadow buffer, with live guest presentation FPS telemetry, live 30/60/120 Hz FPS cap switching, and efficiency-core render thread pinning.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\u26A1 VM Speed, 6 & 8 Core Optimization & New CPUs (N270+)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Single-socket multi-core topology (-smp cpus=N,sockets=1,cores=N,threads=1) unlocks all 6 and 8 cores inside Windows, paired with automatic MTTCG cache scaling, writeback/threaded disk I/O across AHCI & VirtIO, and 20+ CPUs from Intel Atom N270 through Skylake, Sapphire Rapids, and AMD EPYC Genoa.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDC46 Direct Touch, Special PC Keys & Aspect Scaling", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Toggle Direct Touch (usb-tablet) or Trackpad Mode with 2-finger tap right-click, open the floating PC Keys bar (Ctrl+Alt+Del, Win, Alt+Tab, Alt+F4, F1-F12, PrtSc), and cycle Fill / Fit / 4:3 / 16:9 aspect modes seamlessly.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83C\uDFA8 Theme Pack 1 & Full Light Mode Fix", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Personalize RedBox with Theme Pack 1: Winter, Halloween, Autumn, and Summer — each supporting both Dark Mode and crisp, fully fixed Light Mode across every screen.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDCE6 OS Presets, Shared Folder, Config Export & Free OS Market", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("One-tap OS Quick-Setup Templates, a full Two-Way Shared Folder manager in Files, shareable .redbox.json VM config Export/Import, fixed HTTPS VirtIO-Win Stable Drivers download, and a new Bootable Free OS section in the VMs Marketplace (TinyCore, Alpine Linux, FreeDOS).", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text("\u2728 RedBox AI Assistant & Support RedBox", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Meet RedBox AI Assistant: works offline out of the box to audit your saved VMs, troubleshoot boot/VirtIO issues, and explain features — plus optional Gemini & OpenAI-compatible API support in chat settings. Voluntarily support RedBox development with PayPal in Settings.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
             },
             confirmButton = {
@@ -4518,7 +4960,7 @@ private fun RedBoxSettingsMaterial(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.3.0 Support Log")
+                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.4.0 Support Log")
                             putExtra(Intent.EXTRA_TEXT, report)
                         }
                         context.startActivity(
@@ -4606,8 +5048,8 @@ private fun RedBoxSettingsMaterial(
     }
 
     val installedVersion = remember(context.packageName) {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.3.0" }
-        catch (_: Exception) { "1.3.0" }
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.0" }
+        catch (_: Exception) { "1.4.0" }
     }
     var selectedCategory by rememberSaveable { mutableStateOf("Personal") }
     val categories = listOf("Personal", "App & tools", "Community")
@@ -4827,6 +5269,22 @@ private fun RedBoxSettingsMaterial(
                     "App & tools" -> {
                         SettingsCard {
                             SettingsRow(
+                                icon = Icons.Default.AutoAwesome,
+                                iconTint = RedBoxCyan,
+                                title = "RedBox AI Assistant",
+                                subtitle = "Audit VMs, VirtIO help, speed tips & Q&A",
+                                onClick = onOpenAiAssistant
+                            )
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.Favorite,
+                                iconTint = RedBoxCrimson,
+                                title = "Support RedBox (Donate)",
+                                subtitle = "Voluntary tip with PayPal — choose any amount",
+                                onClick = onDonate
+                            )
+                            SettingsDivider()
+                            SettingsRow(
                                 icon = Icons.Default.Refresh,
                                 title = "Check for updates",
                                 subtitle = "Installed version $installedVersion",
@@ -4870,6 +5328,84 @@ private fun RedBoxSettingsMaterial(
                         }
                     }
                     else -> {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        modifier = Modifier.size(44.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = RedBoxCrimson.copy(alpha = 0.14f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Favorite,
+                                                contentDescription = null,
+                                                tint = RedBoxCrimson,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Support RedBox Development",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = RedBoxTextPrimary
+                                        )
+                                        Text(
+                                            text = "Voluntary contribution • Choose any amount",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Love running Windows, Linux, and retro PCs on Android? Support RedBox development with a voluntary tip of any amount via PayPal.Me. Contributions are completely optional and do not unlock any premium features, rewards, or exclusive benefits.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Button(
+                                    onClick = onDonate,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RedBoxCrimson,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VolunteerActivism,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Donate with PayPal",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Opens paypal.me/RimvydopLTU in your external browser",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
                         SettingsCard {
                             SettingsRow(
                                 icon = Icons.Default.PlayCircle,

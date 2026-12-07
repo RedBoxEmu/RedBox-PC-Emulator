@@ -37,12 +37,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
@@ -95,6 +98,9 @@ fun VMScreen(
     vm: VMModel,
     darkTheme: Boolean = true,
     themePack: RedBoxThemePack = RedBoxThemePack.DEFAULT,
+    rgeLiveFps: Int = 0,
+    rgeGuestWidth: Int = 0,
+    rgeGuestHeight: Int = 0,
     onChangePrimaryIso: () -> Unit = {},
     onEjectPrimaryIso: () -> Unit = {},
     onChangeDriverIso: () -> Unit = {},
@@ -188,6 +194,27 @@ fun VMScreen(
     var currentFps by remember { mutableStateOf(60) }
     var frameCount by remember { mutableStateOf(0) }
     var lastFpsTime by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    // v1.4.0: Direct Touch (usb-tablet), Special Keys Bar & Display Scaling
+    var directTouchMode by remember(vm.pointerMode) { mutableStateOf(vm.pointerMode == "Tablet") }
+    var showSpecialKeys by remember { mutableStateOf(false) }
+    var displayScaling by remember { mutableStateOf("Fill") }
+    var showScalingMenu by remember { mutableStateOf(false) }
+    var touchAreaWidth by remember { mutableStateOf(1f) }
+    var touchAreaHeight by remember { mutableStateOf(1f) }
+    var directTouchButtonHeld by remember { mutableStateOf(false) }
+
+    fun sendKeyCombo(keyCodes: List<Int>) {
+        scope.launch {
+            keyCodes.forEach { code ->
+                redBoxActivity?.sendRedBoxKeyboardKey(code, true)
+            }
+            delay(55L)
+            keyCodes.asReversed().forEach { code ->
+                redBoxActivity?.sendRedBoxKeyboardKey(code, false)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -377,6 +404,64 @@ fun VMScreen(
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text(label, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Touch input mode",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Direct Touch" to true, "Trackpad" to false).forEach { (label, isDirect) ->
+                                if (directTouchMode == isDirect) {
+                                    Button(
+                                        onClick = { directTouchMode = isDirect },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(label, fontSize = 11.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { directTouchMode = isDirect },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(label, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Display scaling",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf("Fill", "Fit", "4:3", "16:9").forEach { mode ->
+                                if (displayScaling == mode) {
+                                    Button(
+                                        onClick = { displayScaling = mode },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(mode, fontSize = 10.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { displayScaling = mode },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(mode, fontSize = 10.sp)
                                     }
                                 }
                             }
@@ -803,6 +888,7 @@ fun VMScreen(
                         Modifier
                             .fillMaxSize()
                             .weight(1f)
+                            .background(Color.Black)
                     } else {
                         Modifier
                             .fillMaxWidth()
@@ -812,129 +898,176 @@ fun VMScreen(
                                 end = 14.dp,
                                 top = 14.dp
                             )
+                            .background(Color.Black)
                     }
             ) {
-                VMDisplay(
-                    refreshRequest = displayRefreshRequest,
-                    preferredFrameRate = preferredDisplayFps,
-                    isRge = vm.graphicsEngine == "RGE",
-                    onSurfaceViewReady = { sv ->
-                        activeSurfaceView = sv
-                    },
-                    modifier =
-                        if (isFullscreen) {
-                            Modifier
-                                .fillMaxSize()
-                                .align(Alignment.Center)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
-                    onSurfaceReady = {
-                        Log.d(
-                            "RedBoxDisplay",
-                            "Persistent SDL VM Surface ready"
-                        )
-                    },
-                    onSurfaceDestroyed = {
-                        Log.d(
-                            "RedBoxDisplay",
-                            "Persistent SDL VM Surface destroyed"
-                        )
+                val displayModifier = remember(isFullscreen, displayScaling, rgeGuestWidth, rgeGuestHeight) {
+                    val base = if (isFullscreen) Modifier.align(Alignment.Center) else Modifier.align(Alignment.Center)
+                    when (displayScaling) {
+                        "4:3" -> base.fillMaxHeight().aspectRatio(4f / 3f, matchHeightConstraintsFirst = true)
+                        "16:9" -> base.fillMaxWidth().aspectRatio(16f / 9f)
+                        "Fit" -> {
+                            val ratio = if (rgeGuestWidth > 0 && rgeGuestHeight > 0) {
+                                (rgeGuestWidth.toFloat() / rgeGuestHeight.toFloat()).coerceIn(0.5f, 3.0f)
+                            } else {
+                                4f / 3f
+                            }
+                            base.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                        }
+                        else -> base.fillMaxSize()
                     }
-                )
+                }
 
-                /*
-                 * Mouse v4 - Stage 2: relative touchpad input.
-                 *
-                 * RedBox runs QEMU/SDL in the isolated :qemu process, so the
-                 * UI-process SDL touch callback cannot move the guest pointer.
-                 * This layer therefore translates Android finger movement into
-                 * relative deltas and sends those deltas through RedBox's
-                 * existing IPC/native QEMU mouse path.
-                 *
-                 * Important stability change from the old implementation:
-                 * touch state is Compose state remembered across recompositions,
-                 * rather than local variables recreated whenever this Box
-                 * recomposes (for example when the toolbar changes).
-                 */
-                if (mouseModeEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInteropFilter { event ->
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN -> {
-                                        view.parent?.requestDisallowInterceptTouchEvent(true)
-                                        touchLastX = event.x
-                                        touchLastY = event.y
-                                        touchActive = true
-                                        touchMoved = false
-                                        true
+                Box(
+                    modifier = displayModifier.onSizeChanged { sz ->
+                        touchAreaWidth = sz.width.coerceAtLeast(1).toFloat()
+                        touchAreaHeight = sz.height.coerceAtLeast(1).toFloat()
+                    }
+                ) {
+                    VMDisplay(
+                        refreshRequest = displayRefreshRequest,
+                        preferredFrameRate = preferredDisplayFps,
+                        isRge = vm.graphicsEngine == "RGE",
+                        onSurfaceViewReady = { sv ->
+                            activeSurfaceView = sv
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onSurfaceReady = {
+                            Log.d(
+                                "RedBoxDisplay",
+                                "Persistent SDL VM Surface ready"
+                            )
+                        },
+                        onSurfaceDestroyed = {
+                            Log.d(
+                                "RedBoxDisplay",
+                                "Persistent SDL VM Surface destroyed"
+                            )
+                        }
+                    )
+
+                    /*
+                     * v1.4.0 Dual Input Layer:
+                     * - Direct Touch (usb-tablet): maps taps & drags directly to guest coordinates (0..32767)
+                     * - Trackpad (usb-mouse): relative cursor deltas
+                     * - 2-finger tap triggers Right Click in both modes!
+                     */
+                    if (mouseModeEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInteropFilter { event ->
+                                    if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 2) {
+                                        if (directTouchButtonHeld) {
+                                            redBoxActivity?.sendRedBoxMouseButton(0, false)
+                                            directTouchButtonHeld = false
+                                        }
+                                        redBoxActivity?.rightClickRedBoxMouse()
+                                        touchActive = false
+                                        return@pointerInteropFilter true
                                     }
 
-                                    MotionEvent.ACTION_MOVE -> {
-                                        view.parent?.requestDisallowInterceptTouchEvent(true)
-
-                                        if (!touchActive) {
-                                            touchLastX = event.x
-                                            touchLastY = event.y
-                                            touchActive = true
-                                            return@pointerInteropFilter true
+                                    if (directTouchMode) {
+                                        val normX = ((event.x / touchAreaWidth) * 32767f).toInt().coerceIn(0, 32767)
+                                        val normY = ((event.y / touchAreaHeight) * 32767f).toInt().coerceIn(0, 32767)
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                                redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
+                                                redBoxActivity?.sendRedBoxMouseButton(0, true)
+                                                directTouchButtonHeld = true
+                                                true
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                                if (event.pointerCount == 1) {
+                                                    redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
+                                                }
+                                                true
+                                            }
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                if (directTouchButtonHeld) {
+                                                    redBoxActivity?.sendRedBoxMouseButton(0, false)
+                                                    directTouchButtonHeld = false
+                                                }
+                                                view.parent?.requestDisallowInterceptTouchEvent(false)
+                                                true
+                                            }
+                                            else -> true
                                         }
-
-                                        for (historyIndex in 0 until event.historySize) {
-                                            val historicalX =
-                                                event.getHistoricalX(historyIndex)
-                                            val historicalY =
-                                                event.getHistoricalY(historyIndex)
-
-                                            val dx = historicalX - touchLastX
-                                            val dy = historicalY - touchLastY
-
-                                            if (dx != 0f || dy != 0f) {
-                                                touchMoved = true
-                                                redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
+                                    } else {
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                                touchLastX = event.x
+                                                touchLastY = event.y
+                                                touchActive = true
+                                                touchMoved = false
+                                                true
                                             }
 
-                                            touchLastX = historicalX
-                                            touchLastY = historicalY
+                                            MotionEvent.ACTION_MOVE -> {
+                                                view.parent?.requestDisallowInterceptTouchEvent(true)
+
+                                                if (!touchActive) {
+                                                    touchLastX = event.x
+                                                    touchLastY = event.y
+                                                    touchActive = true
+                                                    return@pointerInteropFilter true
+                                                }
+
+                                                for (historyIndex in 0 until event.historySize) {
+                                                    val historicalX = event.getHistoricalX(historyIndex)
+                                                    val historicalY = event.getHistoricalY(historyIndex)
+
+                                                    val dx = historicalX - touchLastX
+                                                    val dy = historicalY - touchLastY
+
+                                                    if (dx != 0f || dy != 0f) {
+                                                        touchMoved = true
+                                                        redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
+                                                    }
+
+                                                    touchLastX = historicalX
+                                                    touchLastY = historicalY
+                                                }
+
+                                                val dx = event.x - touchLastX
+                                                val dy = event.y - touchLastY
+
+                                                if (dx != 0f || dy != 0f) {
+                                                    touchMoved = true
+                                                    redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
+                                                }
+
+                                                touchLastX = event.x
+                                                touchLastY = event.y
+                                                true
+                                            }
+
+                                            MotionEvent.ACTION_UP -> {
+                                                if (touchActive && !touchMoved) {
+                                                    redBoxActivity?.clickRedBoxMouse()
+                                                }
+                                                touchActive = false
+                                                touchMoved = false
+                                                view.parent?.requestDisallowInterceptTouchEvent(false)
+                                                true
+                                            }
+
+                                            MotionEvent.ACTION_CANCEL -> {
+                                                touchActive = false
+                                                touchMoved = false
+                                                view.parent?.requestDisallowInterceptTouchEvent(false)
+                                                true
+                                            }
+
+                                            else -> true
                                         }
-
-                                        val dx = event.x - touchLastX
-                                        val dy = event.y - touchLastY
-
-                                        if (dx != 0f || dy != 0f) {
-                                            touchMoved = true
-                                            redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
-                                        }
-
-                                        touchLastX = event.x
-                                        touchLastY = event.y
-                                        true
                                     }
-
-                                    MotionEvent.ACTION_UP -> {
-                                        // A short tap acts as a left click; a swipe only moves the pointer.
-                                        if (touchActive && !touchMoved) {
-                                            redBoxActivity?.clickRedBoxMouse()
-                                        }
-                                        touchActive = false
-                                        touchMoved = false
-                                        view.parent?.requestDisallowInterceptTouchEvent(false)
-                                        true
-                                    }
-
-                                    MotionEvent.ACTION_CANCEL -> {
-                                        touchActive = false
-                                        touchMoved = false
-                                        view.parent?.requestDisallowInterceptTouchEvent(false)
-                                        true
-                                    }
-
-                                    else -> true
                                 }
-                            }
-                    )
+                        )
+                    }
                 }
 
                 if (isFullscreen) {
@@ -987,11 +1120,33 @@ fun VMScreen(
                                             onClick = { SDLActivity.showRedBoxKeyboard() }
                                         )
 
+                                        VmToolbarAction.KEYS_BAR -> RedBoxToolbarButton(
+                                            icon = "⌘",
+                                            label = "PC Keys",
+                                            active = showSpecialKeys,
+                                            onClick = { showSpecialKeys = !showSpecialKeys }
+                                        )
+
                                         VmToolbarAction.MOUSE -> RedBoxToolbarButton(
                                             icon = if (mouseModeEnabled) "●" else "○",
                                             label = if (mouseModeEnabled) "Mouse" else "Mouse Off",
                                             active = mouseModeEnabled,
                                             onClick = { mouseModeEnabled = !mouseModeEnabled }
+                                        )
+
+                                        VmToolbarAction.TOUCH_MODE -> RedBoxToolbarButton(
+                                            icon = "👆",
+                                            label = if (directTouchMode) "Touch" else "Trackpad",
+                                            active = directTouchMode,
+                                            onClick = {
+                                                directTouchMode = !directTouchMode
+                                                Toast.makeText(
+                                                    redBoxContext,
+                                                    if (directTouchMode) "Direct Touch (Tablet) active — 2-finger tap = Right Click"
+                                                    else "Trackpad (Relative) active — 2-finger tap = Right Click",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         )
 
                                         VmToolbarAction.PAD -> RedBoxToolbarButton(
@@ -1007,6 +1162,34 @@ fun VMScreen(
                                             active = showHud,
                                             onClick = { showHud = !showHud }
                                         )
+
+                                        VmToolbarAction.SCALING -> Box {
+                                            RedBoxToolbarButton(
+                                                icon = "⛶",
+                                                label = displayScaling,
+                                                active = displayScaling != "Fill",
+                                                onClick = { showScalingMenu = true }
+                                            )
+                                            DropdownMenu(
+                                                expanded = showScalingMenu,
+                                                onDismissRequest = { showScalingMenu = false }
+                                            ) {
+                                                listOf("Fill", "Fit", "4:3", "16:9").forEach { mode ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("Aspect: $mode") },
+                                                        leadingIcon = {
+                                                            if (displayScaling == mode) {
+                                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            displayScaling = mode
+                                                            showScalingMenu = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
 
                                         VmToolbarAction.CDROM -> RedBoxToolbarButton(
                                             icon = "💿",
@@ -1042,7 +1225,7 @@ fun VMScreen(
                                             ) {
                                                 listOf(0, 30, 60, 90, 120).forEach { fps ->
                                                     DropdownMenuItem(
-                                                        text = { Text(if (fps == 0) "Auto (system)" else "$fps FPS") },
+                                                        text = { Text(if (fps == 0) "Auto (60 Hz)" else "$fps FPS (RGE Cap)") },
                                                         leadingIcon = {
                                                             if (preferredDisplayFps == fps) {
                                                                 Icon(Icons.Filled.Check, contentDescription = null)
@@ -1050,6 +1233,7 @@ fun VMScreen(
                                                         },
                                                         onClick = {
                                                             preferredDisplayFps = fps
+                                                            redBoxActivity?.setRgeRefreshRate(fps)
                                                             showFpsMenu = false
                                                         }
                                                     )
@@ -1164,7 +1348,21 @@ fun VMScreen(
                             .padding(start = 12.dp, top = if (isFullscreen) 64.dp else 12.dp),
                         vm = vm,
                         fps = currentFps,
+                        rgeLiveFps = rgeLiveFps,
+                        guestWidth = rgeGuestWidth,
+                        guestHeight = rgeGuestHeight,
                         onClose = { showHud = false }
+                    )
+                }
+
+                if (showSpecialKeys) {
+                    RedBoxSpecialKeysBar(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        onKey = { keyCode, down ->
+                            redBoxActivity?.sendRedBoxKeyboardKey(keyCode, down)
+                        },
+                        onKeyCombo = { combo -> sendKeyCombo(combo) },
+                        onClose = { showSpecialKeys = false }
                     )
                 }
 
@@ -1418,9 +1616,12 @@ private fun RedBoxToolbarButton(
 ) {
     val vector = when (label) {
         "Keys" -> Icons.Filled.Keyboard
+        "PC Keys" -> Icons.Filled.KeyboardCommandKey
         "Mouse", "Mouse Off" -> Icons.Filled.Mouse
+        "Touch", "Trackpad" -> Icons.Filled.TouchApp
         "Pad" -> Icons.Filled.SportsEsports
         "HUD" -> Icons.Filled.Speed
+        "Fill", "Fit", "4:3", "16:9" -> Icons.Filled.AspectRatio
         "CD-ROM" -> Icons.Filled.Album
         "Shot" -> Icons.Filled.CameraAlt
         "Logs" -> Icons.Filled.Terminal

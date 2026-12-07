@@ -127,7 +127,7 @@ fun RedBoxNextHome(
                         border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
                     ) {
                         Text(
-                            text = "v1.3.0",
+                            text = "v1.4.0",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -137,7 +137,7 @@ fun RedBoxNextHome(
                     }
                 }
                 Text(
-                    text = "QEMU 11.1.1 • ARM64 TCG ENGINE",
+                    text = "QEMU 11.1.1 • RGE v2 TURBO ENGINE",
                     fontSize = 9.sp,
                     color = RedBoxTextSecondary,
                     letterSpacing = 1.2.sp,

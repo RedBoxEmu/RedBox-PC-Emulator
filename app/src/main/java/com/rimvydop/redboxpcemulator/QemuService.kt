@@ -3,6 +3,7 @@ package com.rimvydop.redboxpcemulator
 import android.app.Service
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -10,9 +11,11 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
+import android.os.PerformanceHintManager
 import android.util.Log
 import android.view.Surface
 import android.graphics.PixelFormat
+import com.rimvydop.redboxpcemulator.rge.RedBoxGfx
 import org.libsdl.app.SDL
 import org.libsdl.app.SDLActivity
 import java.io.File
@@ -95,10 +98,24 @@ class QemuService : Service() {
         resolvConfPath: String
     )
 
+    private external fun nativeConfigureV14Performance(
+        usbController: String,
+        pointerMode: String,
+        disableHpet: Boolean,
+        virtioIoThread: Boolean,
+        bigCorePinning: Boolean,
+        portForwards: String
+    )
+
     // Part 2M.3: mouse input must execute inside the isolated :qemu process.
     private external fun nativeQemuMouseMove(
         deltaX: Int,
         deltaY: Int
+    ): Boolean
+
+    private external fun nativeQemuMouseAbs(
+        xNorm: Int,
+        yNorm: Int
     ): Boolean
 
     private external fun nativeQemuMouseButton(
@@ -354,6 +371,84 @@ class QemuService : Service() {
                                         true
                                     )
 
+                                val usbController =
+                                    data.getString(QemuIpc.KEY_USB_CONTROLLER, "XHCI") ?: "XHCI"
+                                val pointerMode =
+                                    data.getString(QemuIpc.KEY_POINTER_MODE, "Tablet") ?: "Tablet"
+                                val disableHpet =
+                                    data.getBoolean(QemuIpc.KEY_DISABLE_HPET, true)
+                                val virtioIoThread =
+                                    data.getBoolean(QemuIpc.KEY_VIRTIO_IOTHREAD, true)
+                                val bigCorePinning =
+                                    data.getBoolean(QemuIpc.KEY_BIG_CORE_PINNING, true)
+                                val portForwards =
+                                    data.getString(QemuIpc.KEY_PORT_FORWARDS, "") ?: ""
+
+                                try {
+                                    nativeConfigureV14Performance(
+                                        usbController,
+                                        pointerMode,
+                                        disableHpet,
+                                        virtioIoThread,
+                                        bigCorePinning,
+                                        portForwards
+                                    )
+                                } catch (t: Throwable) {
+                                    Log.w(TAG, "v1.4.0 native performance config failed", t)
+                                }
+
+                                // Android ADPF (API 31+) performance hint session to keep SoC clocks responsive
+                                var adpfSession: PerformanceHintManager.Session? = null
+                                if (bigCorePinning && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    try {
+                                        val hintManager = getSystemService(PerformanceHintManager::class.java)
+                                        adpfSession = hintManager?.createHintSession(
+                                            intArrayOf(android.os.Process.myTid()),
+                                            16_666_666L
+                                        )
+                                        if (adpfSession != null) {
+                                            Log.i(TAG, "v1.4.0 ADPF PerformanceHintSession active for QEMU worker")
+                                        }
+                                    } catch (t: Throwable) {
+                                        Log.w(TAG, "ADPF PerformanceHintSession unavailable: ${t.message}")
+                                    }
+                                }
+
+                                // Live RGE v2 Telemetry reporter thread (real guest FPS & resolution -> UI HUD)
+                                val telemetryActive = AtomicBoolean(true)
+                                val telemetryThread = Thread {
+                                    while (telemetryActive.get() && qemuProcessActive.get()) {
+                                        try {
+                                            Thread.sleep(1000L)
+                                            if (!telemetryActive.get() || !qemuProcessActive.get()) break
+                                            val fps = RedBoxGfx.nativeGetFps()
+                                            val gw = RedBoxGfx.nativeGetWidth()
+                                            val gh = RedBoxGfx.nativeGetHeight()
+                                            if (replyTo != null && (fps > 0 || gw > 0)) {
+                                                val msg = Message.obtain(null, QemuIpc.MSG_RGE_TELEMETRY).apply {
+                                                    this.data = Bundle().apply {
+                                                        putInt(QemuIpc.KEY_RGE_LIVE_FPS, fps)
+                                                        putInt(QemuIpc.KEY_RGE_GUEST_WIDTH, gw)
+                                                        putInt(QemuIpc.KEY_RGE_GUEST_HEIGHT, gh)
+                                                    }
+                                                }
+                                                replyTo.send(msg)
+                                            }
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                try {
+                                                    adpfSession?.reportActualWorkDuration(16_000_000L)
+                                                } catch (_: Throwable) {}
+                                            }
+                                        } catch (_: InterruptedException) {
+                                            break
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                }.apply {
+                                    isDaemon = true
+                                    start()
+                                }
+
                                 try {
                                     android.os.Process.setThreadPriority(
                                         if (highPriority)
@@ -375,7 +470,7 @@ class QemuService : Service() {
 
                                 Log.i(
                                     TAG,
-                                    "Launch config: RAM=${ramMb}MB, cores=$cpuCores, cpu=$cpuModel, machine=$machineType, disk=$diskInterface, display=$displayAdapter, 3D=$threeDAcceleration, network=$networkEnabled, sound=$soundCard, boot=$bootPriority, firmware=$firmwareMode, highPriority=$highPriority, MTTCG=$multiThreadedTcg, TCG=${tcgCacheMb}MB"
+                                    "Launch config: RAM=${ramMb}MB, cores=$cpuCores, cpu=$cpuModel, machine=$machineType, disk=$diskInterface, display=$displayAdapter, 3D=$threeDAcceleration, network=$networkEnabled, sound=$soundCard, boot=$bootPriority, firmware=$firmwareMode, highPriority=$highPriority, MTTCG=$multiThreadedTcg, TCG=${tcgCacheMb}MB, usb=$usbController, ptr=$pointerMode, hpetOff=$disableHpet, ioThread=$virtioIoThread"
                                 )
 
                                 Log.d(
@@ -394,7 +489,7 @@ class QemuService : Service() {
 
                                 val nativeStartTimeMs = android.os.SystemClock.elapsedRealtime()
 
-                                val result =
+                                val result = try {
                                     nativeQemuStart(
                                         ramMb,
                                         cpuCores,
@@ -422,6 +517,13 @@ class QemuService : Service() {
                                         bootPriority,
                                         firmwareMode
                                     )
+                                } finally {
+                                    telemetryActive.set(false)
+                                    telemetryThread.interrupt()
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        try { adpfSession?.close() } catch (_: Throwable) {}
+                                    }
+                                }
 
                                 val nativeRunTimeMs =
                                     android.os.SystemClock.elapsedRealtime() - nativeStartTimeMs
@@ -661,6 +763,29 @@ class QemuService : Service() {
                             } catch (error: Throwable) {
                                 Log.e(TAG, "Part 2M.3 native mouse move failed", error)
                             }
+                        }
+                    }
+
+                    QemuIpc.MSG_MOUSE_ABS -> {
+                        val absX = message.data.getInt(QemuIpc.KEY_MOUSE_ABS_X, 0)
+                        val absY = message.data.getInt(QemuIpc.KEY_MOUSE_ABS_Y, 0)
+
+                        if (qemuProcessActive.get()) {
+                            try {
+                                nativeQemuMouseAbs(absX, absY)
+                            } catch (error: Throwable) {
+                                Log.e(TAG, "v1.4.0 native absolute mouse move failed", error)
+                            }
+                        }
+                    }
+
+                    QemuIpc.MSG_SET_RGE_FPS -> {
+                        val targetFps = message.data.getInt(QemuIpc.KEY_RGE_TARGET_FPS, 60)
+                        try {
+                            RedBoxGfx.nativeSetRefreshRate(targetFps)
+                            Log.i(TAG, "v1.4.0 RGE refresh rate updated live -> $targetFps Hz")
+                        } catch (error: Throwable) {
+                            Log.w(TAG, "Could not update RGE refresh rate", error)
                         }
                     }
 

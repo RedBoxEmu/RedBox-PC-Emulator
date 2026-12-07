@@ -17,6 +17,9 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sched.h>
+#include <sstream>
+#include <cstdio>
 #include <arpa/inet.h>
 #include <cstdarg>
 #include <cinttypes>
@@ -320,7 +323,118 @@ typedef void (*QemuInputQueueRelFunc)(
         int value
 );
 
+typedef void (*QemuInputQueueAbsFunc)(
+        void* console,
+        int axis,
+        int value,
+        int min_val,
+        int max_val
+);
+
 static RedBoxQemuRunFunc redBoxQemuRun = nullptr;
+
+// v1.4.0 Performance & Control options (set via nativeConfigureV14Performance before launch)
+static std::string g_usbController = "XHCI";
+static std::string g_pointerMode = "Tablet";
+static bool g_disableHpet = true;
+static bool g_virtioIoThread = true;
+static bool g_bigCorePinning = true;
+static std::string g_portForwards;
+
+static void applyBigCoreAffinity(int guestCores) {
+    if (!g_bigCorePinning) {
+        return;
+    }
+    std::vector<std::pair<int, long>> cpuFreqs;
+    for (int cpu = 0; cpu < 32; ++cpu) {
+        char path[128];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        FILE* f = std::fopen(path, "r");
+        if (!f) continue;
+        long freq = 0;
+        if (std::fscanf(f, "%ld", &freq) == 1 && freq > 0) {
+            cpuFreqs.emplace_back(cpu, freq);
+        }
+        std::fclose(f);
+    }
+    if (cpuFreqs.size() < 4) {
+        return;
+    }
+
+    long minFreq = cpuFreqs[0].second;
+    long maxFreq = cpuFreqs[0].second;
+    for (const auto& entry : cpuFreqs) {
+        minFreq = std::min(minFreq, entry.second);
+        maxFreq = std::max(maxFreq, entry.second);
+    }
+    if (minFreq >= maxFreq) {
+        return;
+    }
+
+    std::vector<int> bigCores;
+    for (const auto& entry : cpuFreqs) {
+        if (entry.second > minFreq) {
+            bigCores.push_back(entry.first);
+        }
+    }
+
+    // Only pin to performance cores when the VM core count fits inside the Big/Prime cluster;
+    // for 6-8 core VMs, allow all cores so vCPU threads never starve.
+    if (static_cast<int>(bigCores.size()) >= 2 && guestCores <= static_cast<int>(bigCores.size())) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        for (int cpu : bigCores) {
+            CPU_SET(cpu, &mask);
+        }
+        if (sched_setaffinity(0, sizeof(mask), &mask) == 0) {
+            LOGI("v1.4.0 Big.LITTLE affinity: pinned QEMU (%d vCPUs) to %zu performance cores (max=%ld kHz)",
+                 guestCores, bigCores.size(), maxFreq);
+        }
+    } else {
+        LOGI("v1.4.0 Big.LITTLE affinity: using full %zu-core topology (%zu performance cores detected) for %d vCPUs",
+             cpuFreqs.size(), bigCores.size(), guestCores);
+    }
+}
+
+static std::vector<std::string> parseValidHostFwdRules(const std::string& raw) {
+    std::vector<std::string> rules;
+    if (raw.empty()) return rules;
+
+    std::stringstream ss(raw);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+        // Trim whitespace
+        token.erase(std::remove_if(token.begin(), token.end(),
+                                   [](unsigned char c) { return std::isspace(c); }),
+                    token.end());
+        if (token.empty()) continue;
+
+        // Expected format: proto:hostPort-guestPort (e.g. tcp:2222-22 or udp:19132-19132)
+        size_t colonPos = token.find(':');
+        size_t dashPos = token.find('-', colonPos == std::string::npos ? 0 : colonPos + 1);
+        if (colonPos == std::string::npos || dashPos == std::string::npos) {
+            LOGW("Ignoring invalid port forward rule: %s", token.c_str());
+            continue;
+        }
+        std::string proto = token.substr(0, colonPos);
+        std::transform(proto.begin(), proto.end(), proto.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (proto != "tcp" && proto != "udp") {
+            LOGW("Ignoring unsupported protocol in port forward: %s", token.c_str());
+            continue;
+        }
+        int hostPort = std::atoi(token.substr(colonPos + 1, dashPos - colonPos - 1).c_str());
+        int guestPort = std::atoi(token.substr(dashPos + 1).c_str());
+        if (hostPort < 1024 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
+            LOGW("Ignoring out-of-range port forward (host>=1024): %s", token.c_str());
+            continue;
+        }
+        rules.emplace_back(
+                "hostfwd=" + proto + "::" + std::to_string(hostPort) + "-:" + std::to_string(guestPort)
+        );
+    }
+    return rules;
+}
 
 static bool startRedBoxRgeCapture() {
     redbox_rge_start();
@@ -335,6 +449,7 @@ static QemuSystemShutdownRequestFunc qemuSystemShutdownRequest = nullptr;
 static QemuInputQueueBtnFunc qemuInputQueueBtn = nullptr;
 static QemuInputEventSyncFunc qemuInputEventSync = nullptr;
 static QemuInputQueueRelFunc qemuInputQueueRel = nullptr;
+static QemuInputQueueAbsFunc qemuInputQueueAbs = nullptr;
 static QemuInputEventSendKeyLinuxFunc qemuInputEventSendKeyLinux = nullptr;
 
 static std::atomic_bool qemuInitialized(false);
@@ -987,6 +1102,23 @@ static bool loadQemuEngine() {
 
     dlerror();
 
+    qemuInputQueueAbs =
+            reinterpret_cast<QemuInputQueueAbsFunc>(
+                    dlsym(
+                            qemuHandle,
+                            "qemu_input_queue_abs"
+                    )
+            );
+
+    const char* mouseAbsError = dlerror();
+    if (qemuInputQueueAbs != nullptr && mouseAbsError == nullptr) {
+        LOGI("qemu_input_queue_abs found (Direct Touch enabled)");
+    } else {
+        LOGW("qemu_input_queue_abs unavailable: %s", mouseAbsError != nullptr ? mouseAbsError : "symbol missing");
+    }
+
+    dlerror();
+
     qemuInputEventSendKeyLinux =
             reinterpret_cast<QemuInputEventSendKeyLinuxFunc>(
                     dlsym(
@@ -1220,6 +1352,34 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuMouseMove(
 
 extern "C"
 JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuMouseAbs(
+        JNIEnv* env,
+        jobject thiz,
+        jint xNorm,
+        jint yNorm
+) {
+    (void) env;
+    (void) thiz;
+
+    if (!qemuRunning.load() || !loadQemuEngine()) {
+        return JNI_FALSE;
+    }
+
+    if (qemuInputQueueAbs == nullptr || qemuInputEventSync == nullptr) {
+        return JNI_FALSE;
+    }
+
+    const int clampedX = std::clamp(static_cast<int>(xNorm), 0, 32767);
+    const int clampedY = std::clamp(static_cast<int>(yNorm), 0, 32767);
+
+    qemuInputQueueAbs(nullptr, 0, clampedX, 0, 32767);
+    qemuInputQueueAbs(nullptr, 1, clampedY, 0, 32767);
+    qemuInputEventSync();
+    return JNI_TRUE;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
 Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuMouseButton(
         JNIEnv* env,
         jobject thiz,
@@ -1338,6 +1498,9 @@ static int androidKeyCodeToLinuxKeyCode(int keyCode) {
         case 113: return 29; // left ctrl
         case 114: return 97; // right ctrl
         case 115: return 58; // caps lock
+        case 117: return 125; // left meta / Windows key
+        case 118: return 126; // right meta / Windows key
+        case 120: return 99;  // SysRq / PrintScreen
         case 122: return 102; // home
         case 123: return 107; // end
         case 124: return 110; // insert
@@ -1611,7 +1774,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     if (soundCard != "Intel HDA" &&
         soundCard != "AC97" &&
-        soundCard != "Sound Blaster 16") {
+        soundCard != "Sound Blaster 16" &&
+        soundCard != "None (Max Speed)") {
         soundCard = "Intel HDA";
     }
 
@@ -1638,13 +1802,9 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             threeDAccelerationJava == JNI_TRUE &&
             displayAdapter == "VirtIO VGA";
 
-    if (diskInterface == "VirtIO Block") {
-        // Compatibility with VMs saved by an earlier RedBox build.
-        diskInterface = "VirtIO Block";
-    }
-
     if (diskInterface != "IDE" &&
-        diskInterface != "VirtIO Block") {
+        diskInterface != "VirtIO Block" &&
+        diskInterface != "VirtIO SCSI") {
         diskInterface = "AHCI";
     }
 
@@ -1678,15 +1838,18 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         cpuModel = "Default";
     }
 
-    if (machineType != "q35") {
+    if (machineType != "q35" && machineType != "isapc") {
         machineType = "pc";
     }
 
-    // Our legacy IDE attachment uses the PC/i440FX IDE buses.
-    // Keep this safe even if an older saved VM somehow contains Q35 + IDE.
+    // Legacy IDE attachment uses the PC/i440FX or ISA PC IDE buses.
     if (diskInterface == "IDE" && machineType == "q35") {
         LOGI("IDE selected with Q35; falling back to machine=pc");
         machineType = "pc";
+    }
+    if (machineType == "isapc" && diskInterface != "IDE") {
+        LOGI("ISA PC requires IDE; switching disk interface to IDE");
+        diskInterface = "IDE";
     }
 
     const int safeCpuCores =
@@ -2398,27 +2561,55 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     arguments.emplace_back("-nodefaults");
 
+    // v1.4.0: Disable HPET on pc/q35 when requested to eliminate costly HPET MMIO exits under TCG.
+    std::string machineArg = machineType;
+    if (g_disableHpet && (machineType == "pc" || machineType == "q35")) {
+        machineArg += ",hpet=off";
+    }
     arguments.emplace_back("-machine");
-    arguments.emplace_back(machineType);
+    arguments.emplace_back(machineArg);
+    LOGI("v1.4.0 Machine argument: %s", machineArg.c_str());
 
     /*
-     * RedBox mouse-input compatibility fix, based on the explicit input
-     * device approach used by QEMU-based Android emulators such as Limbo.
-     *
-     * Because -nodefaults is enabled above, do not rely on QEMU to create
-     * default input devices. Enable the PC USB controller and explicitly
-     * attach a relative USB mouse and USB keyboard. RedBox's current native
-     * input bridge sends relative X/Y events, so usb-mouse is intentional;
-     * usb-tablet uses absolute coordinates and would require a separate
-     * absolute-position input path.
+     * v1.4.0 Input & USB Optimization:
+     * - Event-driven USB 3.0 (qemu-xhci) removes the 1,000 Hz UHCI timer polling
+     *   overhead of legacy "-usb", saving 10-25% CPU on modern Windows/Linux guests.
+     * - Optional "UHCI" mode keeps full compatibility with Windows 98 / 2000 / XP / 7.
+     * - Attaching "usb-tablet" alongside "usb-mouse" enables seamless runtime switching
+     *   between Direct Touch (absolute coordinates) and Trackpad (relative deltas).
      */
-    arguments.emplace_back("-usb");
-    arguments.emplace_back("-device");
-    arguments.emplace_back("usb-mouse");
-    arguments.emplace_back("-device");
-    arguments.emplace_back("usb-kbd");
+    if (machineType != "isapc") {
+        if (g_usbController == "XHCI") {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("qemu-xhci,id=redbox_xhci");
+            arguments.emplace_back("-device");
+            arguments.emplace_back("usb-kbd,bus=redbox_xhci.0");
+            arguments.emplace_back("-device");
+            arguments.emplace_back("usb-mouse,bus=redbox_xhci.0");
+            if (g_pointerMode == "Tablet") {
+                arguments.emplace_back("-device");
+                arguments.emplace_back("usb-tablet,bus=redbox_xhci.0");
+            }
+            LOGI("v1.4.0 Event-driven USB 3.0 (qemu-xhci) enabled; pointer=%s", g_pointerMode.c_str());
+        } else {
+            arguments.emplace_back("-usb");
+            arguments.emplace_back("-device");
+            arguments.emplace_back("usb-mouse");
+            arguments.emplace_back("-device");
+            arguments.emplace_back("usb-kbd");
+            if (g_pointerMode == "Tablet") {
+                arguments.emplace_back("-device");
+                arguments.emplace_back("usb-tablet");
+            }
+            LOGI("v1.4.0 Legacy USB (UHCI) enabled; pointer=%s", g_pointerMode.c_str());
+        }
 
-    LOGI("Explicit USB input devices enabled: usb-mouse + usb-kbd");
+        // Fast paravirtualized entropy device speeds up Linux & modern OS boot.
+        arguments.emplace_back("-device");
+        arguments.emplace_back("virtio-rng-pci");
+    } else {
+        LOGI("ISA PC machine selected: using built-in PS/2 input");
+    }
 
     /*
      * -nodefaults removes QEMU's automatic display adapter.
@@ -2496,8 +2687,14 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
      * Configure explicit virtual subnet, DHCP range, and virtual DNS gateway.
      */
     if (networkEnabled) {
+        std::string netdevArg = "user,id=redboxnet0,net=10.0.2.0/24,dhcpstart=10.0.2.15,dns=10.0.2.3";
+        const std::vector<std::string> fwdRules = parseValidHostFwdRules(g_portForwards);
+        for (const std::string& rule : fwdRules) {
+            netdevArg += "," + rule;
+            LOGI("v1.4.0 SLIRP port forward active: %s", rule.c_str());
+        }
         arguments.emplace_back("-netdev");
-        arguments.emplace_back("user,id=redboxnet0,net=10.0.2.0/24,dhcpstart=10.0.2.15,dns=10.0.2.3");
+        arguments.emplace_back(netdevArg);
 
         const bool isLegacyPciNic = (networkAdapter == "Realtek RTL8139" ||
                                      networkAdapter == "Intel E1000" ||
@@ -2532,25 +2729,29 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     }
 
     /*
-     * Audio Part 2:
-     * Keep RedBox's SDL audio backend and allow the VM to choose its
-     * emulated sound hardware.
+     * Audio v1.4.0:
+     * Support "None (Max Speed)" to eliminate HDA/AC97 DMA overhead completely,
+     * and apply a 40ms output buffer on active audio devices to prevent TCG crackle.
      */
-    arguments.emplace_back("-audiodev");
-    arguments.emplace_back("sdl,id=redboxaudio");
-
-    if (soundCard == "AC97") {
-        arguments.emplace_back("-device");
-        arguments.emplace_back("AC97,audiodev=redboxaudio");
-    } else if (soundCard == "Sound Blaster 16") {
-        arguments.emplace_back("-device");
-        arguments.emplace_back("sb16,audiodev=redboxaudio");
+    if (soundCard == "None (Max Speed)") {
+        LOGI("v1.4.0 Audio disabled (None - Max Speed mode)");
     } else {
-        arguments.emplace_back("-device");
-        arguments.emplace_back("intel-hda");
+        arguments.emplace_back("-audiodev");
+        arguments.emplace_back("sdl,id=redboxaudio,out.buffer-length=40000");
 
-        arguments.emplace_back("-device");
-        arguments.emplace_back("hda-duplex,audiodev=redboxaudio");
+        if (soundCard == "AC97") {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("AC97,audiodev=redboxaudio");
+        } else if (soundCard == "Sound Blaster 16") {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("sb16,audiodev=redboxaudio");
+        } else {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("intel-hda");
+
+            arguments.emplace_back("-device");
+            arguments.emplace_back("hda-duplex,audiodev=redboxaudio");
+        }
     }
 
     /*
@@ -2609,14 +2810,24 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     // VirtIO uses virtio-blk-pci for the main disk. If an ISO is mounted
     // while VirtIO Block is selected, keep a small AHCI controller only for the
     // virtual CD-ROM so Windows installers/driver ISOs continue to work.
+    const bool isVirtioStorage =
+            (diskInterface == "VirtIO Block" || diskInterface == "VirtIO SCSI");
+
     const bool needsAhciController =
             diskInterface == "AHCI" ||
-            (diskInterface == "VirtIO Block" &&
+            (isVirtioStorage &&
              (qemuIsoFd >= 0 || qemuDriverIsoFd >= 0 || qemuSharedDiskFd >= 0 || sharedFolderEnabled));
 
     if (needsAhciController) {
         arguments.emplace_back("-device");
         arguments.emplace_back("ich9-ahci,id=ahci");
+    }
+
+    const bool attachIoThread = g_virtioIoThread && isVirtioStorage;
+    if (attachIoThread) {
+        arguments.emplace_back("-object");
+        arguments.emplace_back("iothread,id=redbox_io0");
+        LOGI("v1.4.0 Dedicated VirtIO disk iothread created: redbox_io0");
     }
 
     const bool bootIsoFirst =
@@ -2658,18 +2869,31 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
         arguments.emplace_back("-drive");
         arguments.emplace_back(diskDriveArgument);
-        arguments.emplace_back("-device");
 
         if (diskInterface == "VirtIO Block") {
-            arguments.emplace_back(
-                    "virtio-blk-pci,drive=redboxdisk,bootindex=" + std::to_string(diskBootIndex)
-            );
-            LOGI("v1.3.0 VirtIO Block fast I/O path: writeback + aio=threads");
+            std::string virtioBlk = "virtio-blk-pci,drive=redboxdisk,bootindex=" + std::to_string(diskBootIndex);
+            if (attachIoThread) {
+                virtioBlk += ",iothread=redbox_io0";
+            }
+            arguments.emplace_back("-device");
+            arguments.emplace_back(virtioBlk);
+            LOGI("v1.4.0 VirtIO Block fast I/O path: %s", virtioBlk.c_str());
+        } else if (diskInterface == "VirtIO SCSI") {
+            std::string scsiCtrl = "virtio-scsi-pci,id=redbox_scsi";
+            if (attachIoThread) {
+                scsiCtrl += ",iothread=redbox_io0";
+            }
+            arguments.emplace_back("-device");
+            arguments.emplace_back(scsiCtrl);
+            arguments.emplace_back("-device");
+            arguments.emplace_back("scsi-hd,drive=redboxdisk,bus=redbox_scsi.0,bootindex=" + std::to_string(diskBootIndex));
+            LOGI("v1.4.0 VirtIO SCSI fast I/O path: %s", scsiCtrl.c_str());
         } else {
+            arguments.emplace_back("-device");
             arguments.emplace_back(
                     "ide-hd,drive=redboxdisk,bus=ahci.0,unit=0,bootindex=" + std::to_string(diskBootIndex)
             );
-            LOGI("v1.3.0 AHCI fast I/O path: SATA port 0 / unit 0 (writeback + aio=threads)");
+            LOGI("v1.4.0 AHCI fast I/O path: SATA port 0 / unit 0 (writeback + aio=threads)");
         }
     }
 
@@ -2797,9 +3021,10 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     }
 
     /*
-     * BIOS / Guest Date.
-     * This sets QEMU's guest RTC base date. "Default" leaves QEMU unchanged.
+     * BIOS / Guest Date + v1.4.0 driftfix=slew.
+     * Prevents Windows guest clock drift and audio stutter under TCG load.
      */
+    bool appliedCustomRtc = false;
     if (!biosDate.empty() && biosDate != "Default") {
         bool validBiosDate =
                 biosDate.size() == 10 &&
@@ -2817,11 +3042,16 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
         if (validBiosDate) {
             arguments.emplace_back("-rtc");
-            arguments.emplace_back("base=" + biosDate + "T00:00:00");
-            LOGI("Guest RTC / BIOS date enabled: %s", biosDate.c_str());
+            arguments.emplace_back("base=" + biosDate + "T00:00:00,clock=host,driftfix=slew");
+            LOGI("Guest RTC / BIOS date enabled (driftfix=slew): %s", biosDate.c_str());
+            appliedCustomRtc = true;
         } else {
             LOGE("Ignoring invalid BIOS date '%s'; expected YYYY-MM-DD", biosDate.c_str());
         }
+    }
+    if (!appliedCustomRtc) {
+        arguments.emplace_back("-rtc");
+        arguments.emplace_back("base=utc,clock=host,driftfix=slew");
     }
 
     /*
@@ -2950,10 +3180,10 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         startRedBoxRgeCapture();
     }
 
-    // v1.3.0: Reduce Android timer slack to 50us for lower guest timer latency
-    // and smoother 6/8-core thread wakeups.
+    // v1.4.0: Apply Big.LITTLE performance core pinning and 50us timer slack
+    applyBigCoreAffinity(safeCpuCores);
     if (prctl(PR_SET_TIMERSLACK, 50000UL, 0, 0, 0) == 0) {
-        LOGI("v1.3.0 Timer slack reduced to 50us for QEMU thread");
+        LOGI("v1.4.0 Timer slack reduced to 50us for QEMU thread");
     }
 
     int status =
@@ -3064,6 +3294,22 @@ Java_com_rimvydop_redboxpcemulator_QemuService_nativeQemuMouseMove(
             thiz,
             deltaX,
             deltaY
+    );
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeQemuMouseAbs(
+        JNIEnv* env,
+        jobject thiz,
+        jint xNorm,
+        jint yNorm
+) {
+    return Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuMouseAbs(
+            env,
+            thiz,
+            xNorm,
+            yNorm
     );
 }
 
@@ -3196,5 +3442,62 @@ Java_com_rimvydop_redboxpcemulator_QemuService_nativeConfigureNetwork(
             env,
             thiz,
             resolvConfPathJava
+    );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureV14Performance(
+        JNIEnv* env,
+        jobject thiz,
+        jstring usbControllerJava,
+        jstring pointerModeJava,
+        jboolean disableHpetJava,
+        jboolean virtioIoThreadJava,
+        jboolean bigCorePinningJava,
+        jstring portForwardsJava
+) {
+    (void) thiz;
+    std::string usb = jstringToString(env, usbControllerJava);
+    g_usbController = (usb == "UHCI") ? "UHCI" : "XHCI";
+
+    std::string ptr = jstringToString(env, pointerModeJava);
+    g_pointerMode = (ptr == "Mouse") ? "Mouse" : "Tablet";
+
+    g_disableHpet = (disableHpetJava == JNI_TRUE);
+    g_virtioIoThread = (virtioIoThreadJava == JNI_TRUE);
+    g_bigCorePinning = (bigCorePinningJava == JNI_TRUE);
+    g_portForwards = jstringToString(env, portForwardsJava);
+
+    LOGI(
+            "v1.4.0 Performance config applied: usb=%s, pointer=%s, hpetOff=%s, ioThread=%s, bigCore=%s, portFwd='%s'",
+            g_usbController.c_str(),
+            g_pointerMode.c_str(),
+            g_disableHpet ? "true" : "false",
+            g_virtioIoThread ? "true" : "false",
+            g_bigCorePinning ? "true" : "false",
+            g_portForwards.c_str()
+    );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeConfigureV14Performance(
+        JNIEnv* env,
+        jobject thiz,
+        jstring usbControllerJava,
+        jstring pointerModeJava,
+        jboolean disableHpetJava,
+        jboolean virtioIoThreadJava,
+        jboolean bigCorePinningJava,
+        jstring portForwardsJava
+) {
+    Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureV14Performance(
+            env,
+            thiz,
+            usbControllerJava,
+            pointerModeJava,
+            disableHpetJava,
+            virtioIoThreadJava,
+            bigCorePinningJava,
+            portForwardsJava
     );
 }

@@ -48,5 +48,13 @@ data class VMModel(
     val audioBackend: String = "Default",
     val bootPriority: String = "Hard Disk First",
     val firmwareMode: String = "Legacy BIOS",
-    val highPriority: Boolean = true
+    val highPriority: Boolean = true,
+
+    // v1.4.0 Performance & Control Upgrades (backward-compatible defaults)
+    val usbController: String = "XHCI",          // "XHCI" (USB 3.0 event-driven) or "UHCI" (Legacy USB 1.1)
+    val pointerMode: String = "Tablet",          // "Tablet" (Direct Touch + Trackpad) or "Mouse" (Relative only)
+    val disableHpet: Boolean = true,             // -machine ...,hpet=off for faster Windows TCG
+    val virtioIoThread: Boolean = true,          // Dedicated disk iothread for VirtIO Block / SCSI
+    val bigCorePinning: Boolean = true,          // Big.LITTLE performance core affinity + ADPF
+    val portForwards: String = ""                // SLIRP hostfwd rules e.g. "tcp:2222-22,tcp:8080-80"
 )

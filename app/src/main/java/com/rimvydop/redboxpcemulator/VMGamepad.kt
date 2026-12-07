@@ -15,7 +15,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -335,7 +338,7 @@ private fun QuickKeyButton(
 }
 
 // ============================================================================
-// 2. REAL-TIME VM PERFORMANCE HUD OVERLAY
+// 2. REAL-TIME VM PERFORMANCE HUD OVERLAY (v1.4.0 Live RGE Guest FPS & Badges)
 // ============================================================================
 
 @Composable
@@ -343,6 +346,9 @@ fun RedBoxPerformanceHud(
     modifier: Modifier = Modifier,
     vm: VMModel,
     fps: Int,
+    rgeLiveFps: Int = 0,
+    guestWidth: Int = 0,
+    guestHeight: Int = 0,
     onClose: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hudPulse")
@@ -356,9 +362,13 @@ fun RedBoxPerformanceHud(
         label = "hudPulseAlpha"
     )
 
+    val displayedFps = if (vm.graphicsEngine == "RGE" && rgeLiveFps > 0) rgeLiveFps else fps
+    val fpsLabel = if (vm.graphicsEngine == "RGE" && rgeLiveFps > 0) "$displayedFps GUEST FPS" else "$displayedFps FPS"
+    val resolutionLabel = if (guestWidth > 0 && guestHeight > 0) "${guestWidth}×${guestHeight}" else vm.displayAdapter
+
     Surface(
         modifier = modifier
-            .width(220.dp),
+            .width(238.dp),
         shape = RoundedCornerShape(16.dp),
         color = Color(0xF20B0E14),
         border = BorderStroke(1.dp, RedBoxGlassBorderGradient)
@@ -379,10 +389,10 @@ fun RedBoxPerformanceHud(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "$fps FPS",
+                        text = fpsLabel,
                         color = RedBoxStatusOnline,
                         fontWeight = FontWeight.Black,
-                        fontSize = 14.sp
+                        fontSize = 13.sp
                     )
                 }
 
@@ -407,20 +417,136 @@ fun RedBoxPerformanceHud(
             HudMetricRow(label = "MACHINE", value = vm.name)
             HudMetricRow(
                 label = "CPU",
-                value = "${vm.cpuCores.filter { it.isDigit() }} Cores • ${vm.cpuModel}"
+                value = "${vm.cpuCores.filter { it.isDigit() }}C • ${vm.cpuModel}"
             )
             HudMetricRow(label = "RAM", value = vm.ram)
             HudMetricRow(
-                label = "TCG ENGINE",
-                value = "${vm.tcgCache} • MT: ${if (vm.multiThreadedTcg) "ON" else "OFF"}"
+                label = "TCG",
+                value = "${vm.tcgCache} • MT:${if (vm.multiThreadedTcg) "ON" else "OFF"}"
             )
-            HudMetricRow(label = "DISPLAY", value = vm.displayAdapter)
+            HudMetricRow(label = "VIDEO", value = resolutionLabel)
             HudMetricRow(
                 label = "ENGINE",
-                value = if (vm.graphicsEngine == "RGE") "RGE (Experimental/Beta)" else "SDL (Legacy)",
-                valueColor = if (vm.graphicsEngine == "RGE") RedBoxStatusOnline else Color.Unspecified
+                value = if (vm.graphicsEngine == "RGE") "RGE v2 (Dirty-Rect)" else "SDL (Legacy)",
+                valueColor = if (vm.graphicsEngine == "RGE") RedBoxStatusOnline else Color.White
             )
-            HudMetricRow(label = "PRIORITY", value = "URGENT DISPLAY", valueColor = RedBoxStatusOnline)
+            val optBadges = buildList {
+                if (vm.usbController == "XHCI") add("XHCI")
+                if (vm.disableHpet) add("NO-HPET")
+                if (vm.virtioIoThread && (vm.diskInterface == "VirtIO Block" || vm.diskInterface == "VirtIO SCSI")) add("IOThr")
+                if (vm.bigCorePinning) add("BIG-CPU")
+            }.joinToString(" · ").ifBlank { "Standard" }
+            HudMetricRow(label = "TURBO", value = optBadges, valueColor = RedBoxCyan)
+        }
+    }
+}
+
+// ============================================================================
+// 3. FLOATING SPECIAL PC KEYS BAR (Ctrl+Alt+Del, Win, Alt+Tab, F-Keys)
+// ============================================================================
+
+@Composable
+fun RedBoxSpecialKeysBar(
+    modifier: Modifier = Modifier,
+    onKey: (keyCode: Int, down: Boolean) -> Unit,
+    onKeyCombo: (List<Int>) -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xEC0D1017),
+        border = BorderStroke(1.dp, RedBoxGlassBorderGradient)
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SpecialComboButton(
+                label = "Ctrl+Alt+Del",
+                accent = RedBoxCrimson,
+                onClick = {
+                    onKeyCombo(
+                        listOf(
+                            KeyEvent.KEYCODE_CTRL_LEFT,
+                            KeyEvent.KEYCODE_ALT_LEFT,
+                            KeyEvent.KEYCODE_FORWARD_DEL
+                        )
+                    )
+                }
+            )
+            SpecialComboButton(
+                label = "Win",
+                accent = RedBoxCyan,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_META_LEFT)) }
+            )
+            SpecialComboButton(
+                label = "Alt+Tab",
+                accent = RedBoxAmber,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_TAB)) }
+            )
+            SpecialComboButton(
+                label = "Alt+F4",
+                accent = Color(0xFFFF6B7E),
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_F4)) }
+            )
+
+            QuickKeyButton(label = "ESC", keyCode = KeyEvent.KEYCODE_ESCAPE, onKey = onKey)
+            QuickKeyButton(label = "TAB", keyCode = KeyEvent.KEYCODE_TAB, onKey = onKey)
+            QuickKeyButton(label = "CTRL", keyCode = KeyEvent.KEYCODE_CTRL_LEFT, onKey = onKey)
+            QuickKeyButton(label = "ALT", keyCode = KeyEvent.KEYCODE_ALT_LEFT, onKey = onKey)
+            QuickKeyButton(label = "SHIFT", keyCode = KeyEvent.KEYCODE_SHIFT_LEFT, onKey = onKey)
+            QuickKeyButton(label = "DEL", keyCode = KeyEvent.KEYCODE_FORWARD_DEL, onKey = onKey)
+            QuickKeyButton(label = "F1", keyCode = KeyEvent.KEYCODE_F1, accent = RedBoxCyan, onKey = onKey)
+            QuickKeyButton(label = "F2", keyCode = KeyEvent.KEYCODE_F2, accent = RedBoxCyan, onKey = onKey)
+            QuickKeyButton(label = "F8", keyCode = KeyEvent.KEYCODE_F8, accent = RedBoxCyan, onKey = onKey)
+            QuickKeyButton(label = "F10", keyCode = KeyEvent.KEYCODE_F10, accent = RedBoxAmber, onKey = onKey)
+            QuickKeyButton(label = "F12", keyCode = KeyEvent.KEYCODE_F12, accent = RedBoxAmber, onKey = onKey)
+            QuickKeyButton(label = "PrtSc", keyCode = KeyEvent.KEYCODE_SYSRQ, accent = RedBoxStatusOnline, onKey = onKey)
+
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close keys bar",
+                    tint = Color(0xFFAAB4C8),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpecialComboButton(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .height(34.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = 0.2f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White
+            )
         }
     }
 }

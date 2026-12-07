@@ -99,6 +99,14 @@ fun EditVMScreen(
     var qemuParams by remember(vm) { mutableStateOf(vm.qemuParams) }
     var biosDate by remember(vm) { mutableStateOf(vm.biosDate) }
 
+    // v1.4.0 Performance & Control options
+    var usbController by remember(vm) { mutableStateOf(vm.usbController) }
+    var pointerMode by remember(vm) { mutableStateOf(vm.pointerMode) }
+    var disableHpet by remember(vm) { mutableStateOf(vm.disableHpet) }
+    var virtioIoThread by remember(vm) { mutableStateOf(vm.virtioIoThread) }
+    var bigCorePinning by remember(vm) { mutableStateOf(vm.bigCorePinning) }
+    var portForwards by remember(vm) { mutableStateOf(vm.portForwards) }
+
     // Active Category Tab
     var selectedCategory by remember { mutableIntStateOf(0) }
     val categories = listOf(
@@ -291,7 +299,13 @@ fun EditVMScreen(
                     audioBackend = "Default",
                     bootPriority = bootPriority,
                     firmwareMode = firmwareMode,
-                    highPriority = highPriority
+                    highPriority = highPriority,
+                    usbController = usbController,
+                    pointerMode = pointerMode,
+                    disableHpet = disableHpet,
+                    virtioIoThread = virtioIoThread,
+                    bigCorePinning = bigCorePinning,
+                    portForwards = portForwards.trim()
                 )
             )
         }
@@ -792,10 +806,15 @@ fun EditVMScreen(
 
                         // Performance Preset
                         EditSectionCard(title = "Performance Preset", icon = Icons.Filled.Speed, accent = RedBoxCrimson) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf("Compatibility", "Balanced", "Performance", "Custom").forEach { preset ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf("Compat", "Balanced", "Perf", "Turbo", "Custom").forEach { chipLabel ->
+                                    val preset = when (chipLabel) {
+                                        "Compat" -> "Compatibility"
+                                        "Perf" -> "Performance"
+                                        else -> chipLabel
+                                    }
                                     SelectChip(
-                                        label = preset,
+                                        label = chipLabel,
                                         selected = performancePreset == preset,
                                         modifier = Modifier.weight(1f),
                                         accent = RedBoxCrimson
@@ -807,18 +826,39 @@ fun EditVMScreen(
                                                 tcgCache = "128 MB"
                                                 multiThreadedTcg = false
                                                 machineType = "pc"
+                                                usbController = "UHCI"
+                                                disableHpet = false
                                             }
                                             "Balanced" -> {
-                                                cpuModel = "Default"
-                                                tcgCache = "256 MB"
-                                                multiThreadedTcg = true
-                                                machineType = "pc"
-                                            }
-                                            "Performance" -> {
                                                 cpuModel = "Default"
                                                 tcgCache = "512 MB"
                                                 multiThreadedTcg = true
                                                 machineType = "pc"
+                                                usbController = "XHCI"
+                                                disableHpet = true
+                                            }
+                                            "Performance" -> {
+                                                cpuModel = "Haswell"
+                                                tcgCache = "512 MB"
+                                                multiThreadedTcg = true
+                                                highPriority = true
+                                                machineType = "pc"
+                                                usbController = "XHCI"
+                                                disableHpet = true
+                                                bigCorePinning = true
+                                            }
+                                            "Turbo" -> {
+                                                cpuModel = "Haswell"
+                                                cpuCores = "6 cores"
+                                                tcgCache = "1024 MB"
+                                                multiThreadedTcg = true
+                                                highPriority = true
+                                                graphicsEngine = "RGE"
+                                                usbController = "XHCI"
+                                                pointerMode = "Tablet"
+                                                disableHpet = true
+                                                virtioIoThread = true
+                                                bigCorePinning = true
                                             }
                                         }
                                     }
@@ -940,6 +980,33 @@ fun EditVMScreen(
                                 checked = highPriority,
                                 onCheckedChange = { highPriority = it }
                             )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
+                            ToggleRow(
+                                title = "Disable HPET Timer (Faster TCG)",
+                                subtitle = "Removes costly HPET MMIO exits on Windows guests (-machine ...,hpet=off)",
+                                checked = disableHpet,
+                                onCheckedChange = { disableHpet = it; performancePreset = "Custom" }
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
+                            ToggleRow(
+                                title = "Big.LITTLE Core Pinning + ADPF",
+                                subtitle = "Pins QEMU onto Snapdragon/ARM64 performance cores & keeps clocks boosted",
+                                checked = bigCorePinning,
+                                onCheckedChange = { bigCorePinning = it; performancePreset = "Custom" }
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
+                            ToggleRow(
+                                title = "Dedicated VirtIO Disk IOThread",
+                                subtitle = "Offloads VirtIO Block & VirtIO SCSI disk I/O off the main QEMU loop",
+                                checked = virtioIoThread,
+                                onCheckedChange = { virtioIoThread = it; performancePreset = "Custom" }
+                            )
                         }
                     }
 
@@ -1004,37 +1071,48 @@ fun EditVMScreen(
 
                         // Disk Interface Controller
                         EditSectionCard(title = "Disk Controller Interface", icon = Icons.Filled.Tune, accent = RedBoxCyan) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                SelectChip(
-                                    label = "AHCI (SATA)",
-                                    selected = diskInterface == "AHCI",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) { diskInterface = "AHCI" }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "AHCI (SATA)",
+                                        selected = diskInterface == "AHCI",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { diskInterface = "AHCI" }
 
-                                SelectChip(
-                                    label = "IDE (Legacy)",
-                                    selected = diskInterface == "IDE",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) {
-                                    diskInterface = "IDE"
-                                    if (machineType == "q35") machineType = "pc"
+                                    SelectChip(
+                                        label = "IDE (Legacy)",
+                                        selected = diskInterface == "IDE",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) {
+                                        diskInterface = "IDE"
+                                        if (machineType == "q35") machineType = "pc"
+                                    }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "VirtIO Block",
+                                        selected = diskInterface == "VirtIO Block",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { diskInterface = "VirtIO Block" }
 
-                                SelectChip(
-                                    label = "VirtIO Block",
-                                    selected = diskInterface == "VirtIO Block",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) { diskInterface = "VirtIO Block" }
+                                    SelectChip(
+                                        label = "VirtIO SCSI (Turbo)",
+                                        selected = diskInterface == "VirtIO SCSI",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { diskInterface = "VirtIO SCSI" }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = when (diskInterface) {
-                                    "VirtIO Block" -> "VirtIO: Fastest I/O speeds (requires VirtIO guest driver ISO during setup)."
+                                    "VirtIO SCSI" -> "VirtIO SCSI: Ultra-fast paravirtualized SCSI bus with dedicated IOThread."
+                                    "VirtIO Block" -> "VirtIO Block: High-speed paravirtualized disk with dedicated IOThread."
                                     "IDE" -> "IDE: Native compatibility for Windows 95, 98, XP."
-                                    else -> "AHCI: Standard SATA controller for Windows 7, 10, 11 & Linux."
+                                    else -> "AHCI: Standard SATA controller for Windows 7, 10, 11 & Linux (writeback + aio=threads)."
                                 },
                                 fontSize = 11.sp,
                                 color = RedBoxTextMuted
@@ -1241,34 +1319,45 @@ fun EditVMScreen(
 
                         // Sound Card Card
                         EditSectionCard(title = "Emulated Sound Card", icon = Icons.Filled.VolumeUp, accent = RedBoxCyan) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                SelectChip(
-                                    label = "Intel HDA",
-                                    selected = soundCard == "Intel HDA",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) { soundCard = "Intel HDA" }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "Intel HDA",
+                                        selected = soundCard == "Intel HDA",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "Intel HDA" }
 
-                                SelectChip(
-                                    label = "AC97",
-                                    selected = soundCard == "AC97",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) { soundCard = "AC97" }
+                                    SelectChip(
+                                        label = "AC97",
+                                        selected = soundCard == "AC97",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "AC97" }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "Sound Blaster 16",
+                                        selected = soundCard == "Sound Blaster 16",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "Sound Blaster 16" }
 
-                                SelectChip(
-                                    label = "Sound Blaster 16",
-                                    selected = soundCard == "Sound Blaster 16",
-                                    modifier = Modifier.weight(1f),
-                                    accent = RedBoxCyan
-                                ) { soundCard = "Sound Blaster 16" }
+                                    SelectChip(
+                                        label = "None (Max Speed)",
+                                        selected = soundCard == "None (Max Speed)",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxStatusOnline
+                                    ) { soundCard = "None (Max Speed)" }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = when (soundCard) {
+                                    "None (Max Speed)" -> "No audio hardware: eliminates HDA/AC97 DMA polling overhead for max FPS."
                                     "AC97" -> "AC97: Broad legacy audio support for Windows XP & 2000."
                                     "Sound Blaster 16" -> "SB16: Essential for classic DOS games & Windows 95/98."
-                                    else -> "Intel HDA: High definition audio for Windows 7, 10, 11 & Linux."
+                                    else -> "Intel HDA: High definition audio with 40ms smooth buffer for Win 7/10/11 & Linux."
                                 },
                                 fontSize = 11.sp,
                                 color = RedBoxTextMuted
@@ -1360,6 +1449,74 @@ fun EditVMScreen(
                                         }
                                     }
                                 }
+
+                                HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+                                Text("SLIRP Port Forwarding (hostfwd):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = portForwards,
+                                    onValueChange = { portForwards = it },
+                                    label = { Text("e.g. tcp:2222-22,tcp:8080-80") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = RedBoxTextPrimary,
+                                        unfocusedTextColor = RedBoxTextPrimary,
+                                        focusedBorderColor = RedBoxStatusOnline,
+                                        unfocusedBorderColor = RedBoxCardBorder
+                                    )
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text("Format: proto:hostPort-guestPort (hostPort ≥ 1024). Comma-separated.", fontSize = 10.sp, color = RedBoxTextMuted)
+                            }
+                        }
+
+                        // USB Controller & Touch Input
+                        EditSectionCard(title = "USB Controller & Touch Input", icon = Icons.Filled.TouchApp, accent = RedBoxPurple) {
+                            Text("USB Host Controller:", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                SelectChip(
+                                    label = "XHCI USB 3.0 (Fast)",
+                                    selected = usbController == "XHCI",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { usbController = "XHCI" }
+                                SelectChip(
+                                    label = "UHCI Legacy (Win98/7)",
+                                    selected = usbController == "UHCI",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { usbController = "UHCI" }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (usbController == "XHCI")
+                                    "Event-driven USB 3.0 removes 1,000 Hz polling overhead (best for Win 8/10/11 & Linux)."
+                                else
+                                    "Classic USB 1.1 UHCI for Windows 98, 2000, XP & Windows 7 SP1 compatibility.",
+                                fontSize = 10.sp,
+                                color = RedBoxTextMuted
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            Text("Pointer Device:", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                SelectChip(
+                                    label = "Direct Touch + Trackpad",
+                                    selected = pointerMode == "Tablet",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { pointerMode = "Tablet" }
+                                SelectChip(
+                                    label = "Trackpad Only",
+                                    selected = pointerMode == "Mouse",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxPurple
+                                ) { pointerMode = "Mouse" }
                             }
                         }
 

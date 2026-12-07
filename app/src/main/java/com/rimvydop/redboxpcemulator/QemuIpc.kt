@@ -13,12 +13,17 @@ object QemuIpc {
     const val MSG_MOUSE_BUTTON = 6
     const val MSG_KEYBOARD_KEY = 7
 
+    // v1.4.0: Direct Touch absolute pointer + RGE refresh rate cap
+    const val MSG_MOUSE_ABS = 8
+    const val MSG_SET_RGE_FPS = 9
+
     // QEMU process -> Main process
     const val MSG_VM_STARTING = 100
     const val MSG_VM_RUNNING = 101
     const val MSG_VM_STOPPING = 102
     const val MSG_VM_STOPPED = 103
     const val MSG_VM_ERROR = 104
+    const val MSG_RGE_TELEMETRY = 105
 
     // VM configuration Bundle keys
     const val KEY_RAM_MB = "ram_mb"
@@ -45,6 +50,15 @@ object QemuIpc {
 
     // Audio
     const val KEY_SOUND_CARD = "sound_card"
+
+    // v1.4.0 Performance & Control options
+    const val KEY_USB_CONTROLLER = "usb_controller"
+    const val KEY_POINTER_MODE = "pointer_mode"
+    const val KEY_DISABLE_HPET = "disable_hpet"
+    const val KEY_VIRTIO_IOTHREAD = "virtio_iothread"
+    const val KEY_BIG_CORE_PINNING = "big_core_pinning"
+    const val KEY_PORT_FORWARDS = "port_forwards"
+
     // File descriptors transferred through Binder.
     const val KEY_DISK_FD = "disk_fd"
     const val KEY_ISO_FD = "iso_fd"
@@ -63,15 +77,23 @@ object QemuIpc {
     const val KEY_SURFACE_FORMAT = "surface_format"
     const val KEY_SURFACE_REFRESH_RATE = "surface_refresh_rate"
 
-    // Mouse
+    // Mouse (relative + v1.4.0 absolute)
     const val KEY_MOUSE_DX = "mouse_dx"
     const val KEY_MOUSE_DY = "mouse_dy"
+    const val KEY_MOUSE_ABS_X = "mouse_abs_x"
+    const val KEY_MOUSE_ABS_Y = "mouse_abs_y"
     const val KEY_MOUSE_BUTTON = "mouse_button"
     const val KEY_MOUSE_BUTTON_DOWN = "mouse_button_down"
 
     // Keyboard
     const val KEY_KEYBOARD_KEY_CODE = "keyboard_key_code"
     const val KEY_KEYBOARD_KEY_DOWN = "keyboard_key_down"
+
+    // RGE v2 Telemetry & FPS control
+    const val KEY_RGE_TARGET_FPS = "rge_target_fps"
+    const val KEY_RGE_LIVE_FPS = "rge_live_fps"
+    const val KEY_RGE_GUEST_WIDTH = "rge_guest_width"
+    const val KEY_RGE_GUEST_HEIGHT = "rge_guest_height"
 
     // Status/error information
     const val KEY_STATUS = "status"

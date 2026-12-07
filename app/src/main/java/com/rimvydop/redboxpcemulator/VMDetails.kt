@@ -40,6 +40,8 @@ fun VMDetailsScreen(
     onStopVM: () -> Unit,
     onReturnToVM: () -> Unit,
     onDuplicateVM: () -> Unit,
+    onExportVM: () -> Unit = {},
+    onAskAi: () -> Unit = {},
     onChangePrimaryIso: () -> Unit,
     onEjectPrimaryIso: () -> Unit,
     onChangeDriverIso: () -> Unit,
@@ -371,7 +373,7 @@ fun VMDetailsScreen(
                     VMDetailRow(
                         icon = Icons.Default.Speed,
                         title = "Graphics Engine",
-                        value = if (vm.graphicsEngine == "RGE") "RGE (Experimental/Beta)" else "SDL (Legacy)"
+                        value = if (vm.graphicsEngine == "RGE") "RGE v2 (Dirty-Rect NEON)" else "SDL (Legacy)"
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
@@ -580,6 +582,30 @@ fun VMDetailsScreen(
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
+                        icon = Icons.Default.TouchApp,
+                        title = "USB & Pointer",
+                        value = "${vm.usbController} \u2022 ${if (vm.pointerMode == "Tablet") "Direct Touch + Trackpad" else "Trackpad Only"}"
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    VMDetailRow(
+                        icon = Icons.Default.Bolt,
+                        title = "Turbo Engine",
+                        value = buildList {
+                            if (vm.disableHpet) add("HPET Off")
+                            if (vm.virtioIoThread) add("IOThread")
+                            if (vm.bigCorePinning) add("Big-Core + ADPF")
+                        }.joinToString(" \u2022 ").ifBlank { "Standard" }
+                    )
+                    if (vm.portForwards.isNotBlank()) {
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                        VMDetailRow(
+                            icon = Icons.Default.Lan,
+                            title = "Port Forwarding",
+                            value = vm.portForwards
+                        )
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    VMDetailRow(
                         icon = Icons.Default.Terminal,
                         title = "Custom QEMU Parameters",
                         value = if (vm.qemuParams.isBlank()) "None" else "Active"
@@ -591,6 +617,36 @@ fun VMDetailsScreen(
             // 6. MACHINE ACTIONS
             // ================================================================
             Spacer(modifier = Modifier.height(6.dp))
+
+            OutlinedButton(
+                onClick = onAskAi,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = RedBoxCyan.copy(alpha = 0.08f),
+                    contentColor = RedBoxCyan
+                )
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ask RedBox AI (Audit & Optimize VM)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+
+            OutlinedButton(
+                onClick = onExportVM,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, RedBoxCardBorder)
+            ) {
+                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Export VM Config (.json)", color = RedBoxTextPrimary, fontSize = 13.sp)
+            }
 
             OutlinedButton(
                 onClick = onDuplicateVM,

@@ -13,6 +13,14 @@ add_library(
         redbox_rge.cpp
 )
 
+target_compile_options(
+        ${CMAKE_PROJECT_NAME}
+        PRIVATE
+        -O3
+        -fomit-frame-pointer
+        -funroll-loops
+)
+
 target_include_directories(
         ${CMAKE_PROJECT_NAME}
         PRIVATE

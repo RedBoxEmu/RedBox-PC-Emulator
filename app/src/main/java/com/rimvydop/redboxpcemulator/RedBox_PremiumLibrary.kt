@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -49,6 +50,7 @@ fun RedBoxPremiumLibrary(
     runningVMIndex: Int,
     isRunning: Boolean,
     onCreateVM: () -> Unit,
+    onImportVM: () -> Unit = {},
     onVMClick: (Int) -> Unit
 ) {
     var filter by remember { mutableStateOf("All") }
@@ -144,6 +146,25 @@ fun RedBoxPremiumLibrary(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                // Import VM Config Button
+                FilledIconButton(
+                    onClick = onImportVM,
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = RedBoxSurfaceElevated
+                    ),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FileDownload,
+                        contentDescription = "Import VM Config",
+                        tint = RedBoxCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
 
                 // New VM Quick Action Button
                 FilledIconButton(

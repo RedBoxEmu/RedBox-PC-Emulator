@@ -23,15 +23,18 @@ enum class VmToolbarAction(
     val defaultEnabled: Boolean
 ) {
     KEYS("keys", "Keys", "Open on-screen keyboard", true),
-    MOUSE("mouse", "Mouse", "Toggle touchpad mouse mode", true),
+    KEYS_BAR("keys_bar", "PC Keys", "Floating Ctrl+Alt+Del, Win, Alt+Tab, F-keys bar", true),
+    MOUSE("mouse", "Mouse", "Toggle touchpad / touch input", true),
+    TOUCH_MODE("touch_mode", "Touch", "Switch Direct Touch (Tablet) vs Trackpad", true),
     PAD("pad", "Pad", "Toggle on-screen touch gamepad", true),
-    HUD("hud", "HUD", "Toggle live FPS & telemetry HUD", true),
+    HUD("hud", "HUD", "Toggle live RGE FPS & telemetry HUD", true),
+    SCALING("scaling", "Aspect", "Display scaling (Fit / 4:3 / 16:9 / Fill)", true),
     CDROM("cdrom", "CD-ROM", "Change or eject Primary & Driver ISOs", true),
     SCREENSHOT("screenshot", "Shot", "Capture VM screen screenshot (PNG)", true),
     LOGS("logs", "Logs", "View live QEMU & RedBox diagnostic logs", true),
-    FPS("fps", "FPS", "Choose display refresh rate target", true),
+    FPS("fps", "FPS", "Live RGE/display refresh rate target", true),
     REFRESH("refresh", "Refresh", "Force display surface redraw", true),
-    SETTINGS("settings", "Settings", "Touchpad speed & toolbar options", true),
+    SETTINGS("settings", "Settings", "Touchpad speed, scaling & toolbar options", true),
     STOP("stop", "Stop", "Shutdown virtual machine", true),
     BACK("back", "RedBox", "Return to RedBox UI (keeps VM running)", true),
     HIDE("hide", "Hide", "Collapse floating toolbar", true);

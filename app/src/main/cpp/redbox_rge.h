@@ -27,15 +27,16 @@ void redbox_rge_stop(void);
 bool redbox_rge_is_active(void);
 void redbox_rge_set_active(bool active);
 
-// Frame geometry and generation
+// Frame geometry, generation, and real measured guest presentation FPS
 int redbox_rge_get_width(void);
 int redbox_rge_get_height(void);
+int redbox_rge_get_fps(void);
 uint64_t redbox_rge_get_generation(void);
 
 // Copy current guest frame into an RGBA destination buffer (returns generation counter)
 int redbox_rge_copy_frame(void* dst, int dst_stride, int max_w, int max_h);
 
-// Set guest frame refresh rate (in Hz)
+// Set guest frame refresh rate (in Hz; 0 = Auto 60 Hz)
 void redbox_rge_set_refresh_rate(int hz);
 
 #ifdef __cplusplus

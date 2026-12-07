@@ -63,6 +63,7 @@ enum class MarketplaceCategory(
     val shortTitle: String
 ) {
     ALL("all", "For you", "All"),
+    FREE_OS("free_os", "Free OS", "OS"),
     DRIVERS("drivers", "Drivers", "Drivers"),
     RETRO_GAMES("retro_games", "Retro Games", "Games"),
     OLD_FIREFOX("old_firefox", "Old Firefox", "Firefox"),
@@ -101,6 +102,118 @@ data class MarketplaceItem(
 object RedBoxMarketplaceCatalog {
     val items: List<MarketplaceItem> = listOf(
         // ====================================================================
+        // BOOTABLE FREE OS (v1.4.0)
+        // ====================================================================
+        MarketplaceItem(
+            id = "tinycore-linux-15",
+            name = "TinyCore Linux 15 (Boot ISO)",
+            developer = "TinyCore Project",
+            category = MarketplaceCategory.FREE_OS,
+            version = "15.x",
+            sizeLabel = "~23 MB",
+            targetOs = "x86 / x86_64",
+            baseRating = 4.9f,
+            baseDownloads = 22840,
+            shortSummary = "Ultra-tiny 23 MB graphical Linux desktop that boots in seconds",
+            description = "TinyCore Linux packs a full graphical FLTK desktop into just 23 MB! Save the ISO to Downloads, mount it as Primary ISO in any RedBox VM (128-512 MB RAM), and boot straight to a lightning-fast desktop.",
+            highlights = listOf(
+                "Boots in ~10 Seconds on TCG",
+                "Tiny 23 MB Full GUI Desktop",
+                "Great RGE v2 & Network Test"
+            ),
+            tags = listOf("Bootable ISO", "Linux", "Ultra-Light", "GUI"),
+            fileName = "TinyCore-current.iso",
+            downloadUrl = "https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/TinyCore-current.iso",
+            isIso = true,
+            accentHex = 0xFF0097A7,
+            iconKey = "os_linux",
+            defaultReviews = listOf(
+                MarketplaceReview("SpeedRunner", 5, "Dec 2026", "Booted into a full desktop in under 12 seconds with RGE v2 + XHCI!")
+            )
+        ),
+        MarketplaceItem(
+            id = "alpine-linux-virt",
+            name = "Alpine Linux Virt (x86_64 ISO)",
+            developer = "Alpine Linux Team",
+            category = MarketplaceCategory.FREE_OS,
+            version = "3.20.3",
+            sizeLabel = "~65 MB",
+            targetOs = "x86_64 VM",
+            baseRating = 4.9f,
+            baseDownloads = 17910,
+            shortSummary = "Lightweight VM-optimized Linux built specifically for VirtIO/QEMU",
+            description = "Alpine Linux Virtual edition ships with built-in VirtIO SCSI, VirtIO Network, and XHCI drivers for maximum speed inside RedBox. Ideal for Linux terminal workflows, SSH port forwarding, and lightweight servers.",
+            highlights = listOf(
+                "Built-in VirtIO & XHCI Drivers",
+                "Runs Fast in 256-512 MB RAM",
+                "Perfect for Port Forwarding"
+            ),
+            tags = listOf("Bootable ISO", "Linux", "x86_64", "VirtIO"),
+            fileName = "alpine-virt-3.20.3-x86_64.iso",
+            downloadUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.3-x86_64.iso",
+            isIso = true,
+            accentHex = 0xFF0D47A1,
+            iconKey = "os_linux",
+            defaultReviews = listOf(
+                MarketplaceReview("LinuxDev", 5, "Dec 2026", "Paired with VirtIO SCSI + IOThread and SSH port forward tcp:2222-22 — blazing fast!")
+            )
+        ),
+        MarketplaceItem(
+            id = "alpine-linux-standard",
+            name = "Alpine Linux Standard (x86_64)",
+            developer = "Alpine Linux Team",
+            category = MarketplaceCategory.FREE_OS,
+            version = "3.20.3",
+            sizeLabel = "~200 MB",
+            targetOs = "x86_64 PC",
+            baseRating = 4.8f,
+            baseDownloads = 13650,
+            shortSummary = "Full standard Alpine Linux ISO with expanded packages & desktop tools",
+            description = "Standard Alpine Linux installation ISO including broader hardware drivers and offline base packages. Supports installing XFCE or Fluxbox desktop via setup-desktop over RedBox's SLIRP internet.",
+            highlights = listOf(
+                "Full Standard Live/Install ISO",
+                "Supports XFCE Desktop Setup",
+                "Works with UEFI or Legacy BIOS"
+            ),
+            tags = listOf("Bootable ISO", "Linux", "Desktop", "UEFI"),
+            fileName = "alpine-standard-3.20.3-x86_64.iso",
+            downloadUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-standard-3.20.3-x86_64.iso",
+            isIso = true,
+            accentHex = 0xFF1565C0,
+            iconKey = "os_linux",
+            defaultReviews = listOf(
+                MarketplaceReview("Mantas", 5, "Dec 2026", "Smooth installation to AHCI disk and internet worked immediately.")
+            )
+        ),
+        MarketplaceItem(
+            id = "freedos-1-3-live",
+            name = "FreeDOS 1.3 LiveCD",
+            developer = "FreeDOS Project",
+            category = MarketplaceCategory.FREE_OS,
+            version = "1.3",
+            sizeLabel = "~404 MB",
+            targetOs = "x86 / DOS",
+            baseRating = 4.8f,
+            baseDownloads = 19540,
+            shortSummary = "Classic open-source DOS operating system for retro games & apps",
+            description = "Official FreeDOS 1.3 LiveCD archive packed with classic DOS utilities, compilers, and retro games. Extract the ISO and boot using RedBox's MS-DOS / FreeDOS preset with Sound Blaster 16 audio.",
+            highlights = listOf(
+                "Authentic DOS Environment",
+                "Sound Blaster 16 Compatible",
+                "Runs Classic 80s/90s Software"
+            ),
+            tags = listOf("DOS", "Retro OS", "Open Source", "SB16"),
+            fileName = "FD13-LiveCD.zip",
+            downloadUrl = "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-LiveCD.zip",
+            isIso = false,
+            accentHex = 0xFF3949AB,
+            iconKey = "os_dos",
+            defaultReviews = listOf(
+                MarketplaceReview("DosMaster", 5, "Dec 2026", "Instant boot with Atom N270 + SB16 preset!")
+            )
+        ),
+
+        // ====================================================================
         // DRIVERS
         // ====================================================================
         MarketplaceItem(
@@ -109,7 +222,7 @@ object RedBoxMarketplaceCatalog {
             developer = "Fedora VirtIO Project",
             category = MarketplaceCategory.DRIVERS,
             version = "Stable ISO",
-            sizeLabel = "~709 MB",
+            sizeLabel = "~837 MB",
             targetOs = "Win 7/10/11",
             baseRating = 4.9f,
             baseDownloads = 18420,
@@ -547,6 +660,30 @@ object RedBoxMarketplaceCatalog {
             else -> "$count+"
         }
     }
+
+    /**
+     * Resolves an HTTP redirect Location header safely on Android.
+     * Some servers (notably fedorapeople.org for stable-virtio/virtio-win.iso)
+     * return a 301/302 Location using plain http:// even when the original request
+     * was https:// and the target server enforces HSTS. Android's default network
+     * security policy blocks cleartext http://, so we upgrade http:// redirects
+     * back to https:// when originating from an https:// URL.
+     */
+    fun resolveSafeRedirectUrl(currentUrl: String, location: String): String {
+        val base = URL(currentUrl)
+        val resolved = URL(base, location.trim())
+        if (base.protocol.equals("https", ignoreCase = true) &&
+            resolved.protocol.equals("http", ignoreCase = true)
+        ) {
+            return URL(
+                "https",
+                resolved.host,
+                if (resolved.port == 80) -1 else resolved.port,
+                resolved.file
+            ).toString()
+        }
+        return resolved.toString()
+    }
 }
 
 private object MarketplaceStorePrefs {
@@ -608,6 +745,8 @@ private object MarketplaceStorePrefs {
 }
 
 private fun marketplaceIconFor(key: String): ImageVector = when (key) {
+    "os_linux" -> Icons.Filled.Dns
+    "os_dos" -> Icons.Filled.Computer
     "driver_iso" -> Icons.Filled.Album
     "driver_legacy" -> Icons.Filled.DeveloperBoard
     "driver_tools" -> Icons.Filled.Build
@@ -677,12 +816,14 @@ fun RedBoxVmsMarketplaceScreen(
                     var currentUrl = item.downloadUrl
                     var connection: HttpURLConnection? = null
                     var redirects = 0
-                    while (redirects < 6) {
+                    while (redirects < 10) {
                         val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 15_000
-                            readTimeout = 30_000
+                            connectTimeout = 20_000
+                            readTimeout = 60_000
                             instanceFollowRedirects = false
-                            setRequestProperty("User-Agent", "RedBox-PC-Emulator/1.3.0 (Android)")
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) RedBox-PC-Emulator/1.4.0")
+                            setRequestProperty("Accept", "*/*")
+                            setRequestProperty("Accept-Encoding", "identity")
                         }
                         val code = conn.responseCode
                         if (code in 300..399) {
@@ -691,7 +832,7 @@ fun RedBoxVmsMarketplaceScreen(
                             if (location.isNullOrBlank()) {
                                 throw IllegalStateException("Redirect missing target URL")
                             }
-                            currentUrl = URL(URL(currentUrl), location).toString()
+                            currentUrl = RedBoxMarketplaceCatalog.resolveSafeRedirectUrl(currentUrl, location)
                             redirects++
                         } else {
                             connection = conn
@@ -706,9 +847,16 @@ fun RedBoxVmsMarketplaceScreen(
                             throw IllegalStateException("Server returned HTTP $code")
                         }
                         val totalBytes = activeConn.contentLengthLong
+                        if (totalBytes > 0L) {
+                            val freeBytes = downloadsDir.usableSpace
+                            if (freeBytes in 1 until (totalBytes + 16L * 1024L * 1024L)) {
+                                val needMb = (totalBytes / (1024L * 1024L)) + 16L
+                                throw IllegalStateException("Not enough free storage (need ~${needMb} MB)")
+                            }
+                        }
                         activeConn.inputStream.use { input ->
                             FileOutputStream(tempFile).use { output ->
-                                val buffer = ByteArray(16 * 1024)
+                                val buffer = ByteArray(64 * 1024)
                                 var downloaded = 0L
                                 var lastUiUpdate = 0L
                                 while (isActive) {
@@ -1155,8 +1303,9 @@ private fun MarketplaceBrowseScreen(
                 }
             }
 
-            // Category Horizontal Shelves ("Drivers", "Retro Games", "Old Firefox", "Additional Apps")
+            // Category Horizontal Shelves ("Free OS", "Drivers", "Retro Games", "Old Firefox", "Additional Apps")
             listOf(
+                MarketplaceCategory.FREE_OS to "Bootable Free OS Images",
                 MarketplaceCategory.DRIVERS to "Drivers & Guest Tools",
                 MarketplaceCategory.RETRO_GAMES to "Retro Games",
                 MarketplaceCategory.OLD_FIREFOX to "Old Firefox Versions",

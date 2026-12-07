@@ -1,7 +1,7 @@
 package com.rimvydop.redboxpcemulator
 
 /**
- * Verified QEMU 11.1.1 x86/x86_64 emulated CPU models supported by RedBox v1.3.0
+ * Verified QEMU 11.1.1 x86/x86_64 emulated CPU models supported by RedBox
  * starting from Intel Atom N270 and above.
  */
 data class RedBoxCpuModelSpec(
@@ -10,6 +10,199 @@ data class RedBoxCpuModelSpec(
     val tier: String,
     val summary: String
 )
+
+/**
+ * One-tap tuned OS Quick-Setup Template (v1.4.0).
+ */
+data class RedBoxOsPreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val osCategory: String,
+    val architecture: String,
+    val ram: String,
+    val cpuCores: String,
+    val cpuModel: String,
+    val tcgCache: String,
+    val multiThreadedTcg: Boolean,
+    val machineType: String,
+    val diskInterface: String,
+    val displayAdapter: String,
+    val soundCard: String,
+    val networkAdapter: String,
+    val usbController: String,
+    val pointerMode: String,
+    val disableHpet: Boolean,
+    val virtioIoThread: Boolean,
+    val bigCorePinning: Boolean,
+    val performancePreset: String
+)
+
+object RedBoxOsPresetCatalog {
+    val presets: List<RedBoxOsPreset> = listOf(
+        RedBoxOsPreset(
+            id = "win10_11_turbo",
+            title = "Windows 10 / 11 (Turbo)",
+            subtitle = "Haswell • 6C • Q35 • XHCI • HPET Off",
+            osCategory = "Windows",
+            architecture = "x86_64",
+            ram = "4096 MB",
+            cpuCores = "6 cores",
+            cpuModel = "Haswell",
+            tcgCache = "1024 MB",
+            multiThreadedTcg = true,
+            machineType = "q35",
+            diskInterface = "AHCI",
+            displayAdapter = "Standard VGA",
+            soundCard = "Intel HDA",
+            networkAdapter = "Intel E1000E",
+            usbController = "XHCI",
+            pointerMode = "Tablet",
+            disableHpet = true,
+            virtioIoThread = true,
+            bigCorePinning = true,
+            performancePreset = "Turbo"
+        ),
+        RedBoxOsPreset(
+            id = "win7_fast",
+            title = "Windows 7 (Fast)",
+            subtitle = "SandyBridge • 4C • AHCI • UHCI • Tablet",
+            osCategory = "Windows",
+            architecture = "x86_64",
+            ram = "2048 MB",
+            cpuCores = "4 cores",
+            cpuModel = "SandyBridge",
+            tcgCache = "512 MB",
+            multiThreadedTcg = true,
+            machineType = "pc",
+            diskInterface = "AHCI",
+            displayAdapter = "Standard VGA",
+            soundCard = "Intel HDA",
+            networkAdapter = "Intel E1000",
+            usbController = "UHCI", // Win 7 SP1 lacks built-in USB 3.0 XHCI driver
+            pointerMode = "Tablet",
+            disableHpet = true,
+            virtioIoThread = true,
+            bigCorePinning = true,
+            performancePreset = "Performance"
+        ),
+        RedBoxOsPreset(
+            id = "winxp_classic",
+            title = "Windows XP SP3",
+            subtitle = "Core 2 Duo • 2C • IDE • AC97 • RTL8139",
+            osCategory = "Windows",
+            architecture = "x86",
+            ram = "1024 MB",
+            cpuCores = "2 cores",
+            cpuModel = "core2duo",
+            tcgCache = "512 MB",
+            multiThreadedTcg = true,
+            machineType = "pc",
+            diskInterface = "IDE",
+            displayAdapter = "Standard VGA",
+            soundCard = "AC97",
+            networkAdapter = "Realtek RTL8139",
+            usbController = "UHCI",
+            pointerMode = "Tablet",
+            disableHpet = true,
+            virtioIoThread = false,
+            bigCorePinning = true,
+            performancePreset = "Balanced"
+        ),
+        RedBoxOsPreset(
+            id = "win98_retro",
+            title = "Windows 98 SE (Retro)",
+            subtitle = "Atom N270 • 1C • 256 MB • IDE • SB16",
+            osCategory = "Windows",
+            architecture = "x86",
+            ram = "256 MB",
+            cpuCores = "1 core",
+            cpuModel = "n270",
+            tcgCache = "256 MB",
+            multiThreadedTcg = false,
+            machineType = "pc",
+            diskInterface = "IDE",
+            displayAdapter = "Cirrus VGA",
+            soundCard = "Sound Blaster 16",
+            networkAdapter = "AMD PCnet",
+            usbController = "UHCI",
+            pointerMode = "Mouse",
+            disableHpet = true,
+            virtioIoThread = false,
+            bigCorePinning = true,
+            performancePreset = "Compatibility"
+        ),
+        RedBoxOsPreset(
+            id = "linux_turbo",
+            title = "Linux Desktop (Turbo)",
+            subtitle = "Skylake • 4C • Q35 • VirtIO SCSI • XHCI",
+            osCategory = "Linux",
+            architecture = "x86_64",
+            ram = "2048 MB",
+            cpuCores = "4 cores",
+            cpuModel = "Skylake-Client",
+            tcgCache = "512 MB",
+            multiThreadedTcg = true,
+            machineType = "q35",
+            diskInterface = "VirtIO SCSI",
+            displayAdapter = "VirtIO VGA",
+            soundCard = "Intel HDA",
+            networkAdapter = "VirtIO Network",
+            usbController = "XHCI",
+            pointerMode = "Tablet",
+            disableHpet = true,
+            virtioIoThread = true,
+            bigCorePinning = true,
+            performancePreset = "Turbo"
+        ),
+        RedBoxOsPreset(
+            id = "dos_freedos",
+            title = "MS-DOS / FreeDOS",
+            subtitle = "Atom N270 • 1C • 128 MB • SB16 • Retro",
+            osCategory = "Other",
+            architecture = "x86",
+            ram = "128 MB",
+            cpuCores = "1 core",
+            cpuModel = "n270",
+            tcgCache = "128 MB",
+            multiThreadedTcg = false,
+            machineType = "pc",
+            diskInterface = "IDE",
+            displayAdapter = "Standard VGA",
+            soundCard = "Sound Blaster 16",
+            networkAdapter = "NE2000 (PCI)",
+            usbController = "UHCI",
+            pointerMode = "Mouse",
+            disableHpet = true,
+            virtioIoThread = false,
+            bigCorePinning = true,
+            performancePreset = "Compatibility"
+        )
+    )
+}
+
+object RedBoxPortForwardValidator {
+    /**
+     * Parses and validates comma-separated SLIRP port forwarding rules in the format:
+     * "tcp:2222-22,udp:19132-19132" (host port must be 1024..65535 on Android non-root).
+     */
+    fun parseValidRules(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").mapNotNull { entry ->
+            val clean = entry.trim().lowercase()
+            val match = Regex("""^(tcp|udp):(\d{4,5})-(\d{1,5})$""").matchEntire(clean)
+                ?: return@mapNotNull null
+            val proto = match.groupValues[1]
+            val hostPort = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            val guestPort = match.groupValues[3].toIntOrNull() ?: return@mapNotNull null
+            if (hostPort in 1024..65535 && guestPort in 1..65535) {
+                "$proto:$hostPort-$guestPort"
+            } else {
+                null
+            }
+        }
+    }
+}
 
 object RedBoxCpuCatalog {
     val models: List<RedBoxCpuModelSpec> = listOf(

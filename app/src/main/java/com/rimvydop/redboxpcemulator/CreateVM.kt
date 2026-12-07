@@ -129,6 +129,15 @@ fun CreateVMScreen(
     var firmwareMode by remember { mutableStateOf("Legacy BIOS") }
     var highPriority by remember { mutableStateOf(true) }
 
+    // v1.4.0 Performance & Control options
+    var usbController by remember { mutableStateOf("XHCI") }
+    var pointerMode by remember { mutableStateOf("Tablet") }
+    var disableHpet by remember { mutableStateOf(true) }
+    var virtioIoThread by remember { mutableStateOf(true) }
+    var bigCorePinning by remember { mutableStateOf(true) }
+    var portForwards by remember { mutableStateOf("") }
+    var selectedPresetId by remember { mutableStateOf<String?>(null) }
+
     var diskImage by remember { mutableStateOf("") }
     var diskImageName by remember { mutableStateOf("") }
     var isoImage by remember { mutableStateOf("") }
@@ -440,7 +449,7 @@ fun CreateVMScreen(
                     }
 
                     Text("Performance Preset", fontWeight = FontWeight.SemiBold)
-                    listOf("Compatibility", "Balanced", "Performance", "Custom").forEach { option ->
+                    listOf("Compatibility", "Balanced", "Performance", "Turbo", "Custom").forEach { option ->
                         FilterChip(
                             selected = performancePreset == option,
                             onClick = {
@@ -451,12 +460,16 @@ fun CreateVMScreen(
                                         tcgCache = "128 MB"
                                         multiThreadedTcg = false
                                         machineType = "pc"
+                                        usbController = "UHCI"
+                                        disableHpet = false
                                     }
                                     "Balanced" -> {
                                         cpuModel = "Default"
                                         tcgCache = "512 MB"
                                         multiThreadedTcg = true
                                         machineType = "pc"
+                                        usbController = "XHCI"
+                                        disableHpet = true
                                     }
                                     "Performance" -> {
                                         cpuModel = "Haswell"
@@ -467,6 +480,25 @@ fun CreateVMScreen(
                                         machineType = "pc"
                                         diskInterface = "AHCI"
                                         displayAdapter = "Standard VGA"
+                                        usbController = "XHCI"
+                                        disableHpet = true
+                                        bigCorePinning = true
+                                    }
+                                    "Turbo" -> {
+                                        cpuModel = "Haswell"
+                                        cpuCores = "6 cores"
+                                        tcgCache = "1024 MB"
+                                        multiThreadedTcg = true
+                                        highPriority = true
+                                        machineType = "q35"
+                                        diskInterface = "VirtIO SCSI"
+                                        displayAdapter = "Standard VGA"
+                                        graphicsEngine = "RGE"
+                                        usbController = "XHCI"
+                                        pointerMode = "Tablet"
+                                        disableHpet = true
+                                        virtioIoThread = true
+                                        bigCorePinning = true
                                     }
                                 }
                             },
@@ -865,7 +897,13 @@ fun CreateVMScreen(
                                         audioBackend = audioBackend,
                                         bootPriority = bootPriority,
                                         firmwareMode = firmwareMode,
-                                        highPriority = highPriority
+                                        highPriority = highPriority,
+                                        usbController = usbController,
+                                        pointerMode = pointerMode,
+                                        disableHpet = disableHpet,
+                                        virtioIoThread = virtioIoThread,
+                                        bigCorePinning = bigCorePinning,
+                                        portForwards = portForwards.trim()
                                     )
                                     onVMCreated(newVM)
                                 },
@@ -951,6 +989,78 @@ fun CreateVMScreen(
                         }
                     }
                     Text("OS selection labels this setup only. Architecture and devices remain your choice.", color = secondaryText, fontSize = 11.sp)
+
+                    // v1.4.0 One-Tap OS Quick-Setup Templates
+                    SectionCard(
+                        "ONE-TAP OS QUICK-SETUP",
+                        "Auto-configures optimal CPU, RAM, chipset, USB, HPET & audio in one tap.",
+                        surface
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RedBoxOsPresetCatalog.presets.chunked(2).forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPresets.forEach { preset ->
+                                        val isApplied = selectedPresetId == preset.id
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    selectedPresetId = preset.id
+                                                    selectedOs = preset.osCategory
+                                                    if (vmName.isBlank()) vmName = preset.title.substringBefore(" (")
+                                                    architecture = preset.architecture
+                                                    ram = preset.ram
+                                                    cpuCores = preset.cpuCores
+                                                    cpuModel = preset.cpuModel
+                                                    tcgCache = preset.tcgCache
+                                                    multiThreadedTcg = preset.multiThreadedTcg
+                                                    machineType = preset.machineType
+                                                    diskInterface = preset.diskInterface
+                                                    displayAdapter = preset.displayAdapter
+                                                    soundCard = preset.soundCard
+                                                    networkAdapter = preset.networkAdapter
+                                                    usbController = preset.usbController
+                                                    pointerMode = preset.pointerMode
+                                                    disableHpet = preset.disableHpet
+                                                    virtioIoThread = preset.virtioIoThread
+                                                    bigCorePinning = preset.bigCorePinning
+                                                    performancePreset = preset.performancePreset
+                                                    Toast.makeText(context, "Applied ${preset.title} preset", Toast.LENGTH_SHORT).show()
+                                                },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isApplied) red.copy(alpha = 0.16f) else RedBoxSurfaceElevated,
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                if (isApplied) red else RedBoxCardBorder
+                                            )
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Text(
+                                                    text = preset.title,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = RedBoxTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = preset.subtitle,
+                                                    fontSize = 10.sp,
+                                                    color = secondaryText,
+                                                    maxLines = 2,
+                                                    lineHeight = 13.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     SectionCard("MACHINE IDENTITY", "Give your virtual PC a name and architecture.", surface) {
                         OutlinedTextField(
@@ -1065,7 +1175,8 @@ fun CreateVMScreen(
                         title = "Disk Interface",
                         subtitle = when (diskInterface) {
                             "IDE" -> "Legacy-compatible storage on PC (i440FX)."
-                            "VirtIO Block" -> "Fast paravirtualized storage; Windows requires a VirtIO driver."
+                            "VirtIO Block" -> "Fast paravirtualized storage with dedicated iothread."
+                            "VirtIO SCSI" -> "Ultra-fast modern paravirtualized SCSI with dedicated iothread."
                             else -> "SATA-style AHCI storage for supported guests."
                         },
                         surfaceColor = surface
@@ -1081,7 +1192,7 @@ fun CreateVMScreen(
                             expanded = diskInterfaceMenu,
                             onDismissRequest = { diskInterfaceMenu = false }
                         ) {
-                            listOf("AHCI", "IDE", "VirtIO Block").forEach { option ->
+                            listOf("AHCI", "IDE", "VirtIO Block", "VirtIO SCSI").forEach { option ->
                                 DropdownMenuItem(
                                     text = { Text(option) },
                                     onClick = {
@@ -1483,10 +1594,10 @@ fun CreateVMScreen(
 
                     SectionCard(
                         title = "Sound Card",
-                        subtitle = "Choose the emulated guest audio device.",
+                        subtitle = "Choose emulated audio hardware, or None for maximum CPU speed.",
                         surfaceColor = surface
                     ) {
-                        listOf("Intel HDA", "AC97", "Sound Blaster 16").forEach { option ->
+                        listOf("Intel HDA", "AC97", "Sound Blaster 16", "None (Max Speed)").forEach { option ->
                             FilterChip(
                                 selected = soundCard == option,
                                 onClick = { soundCard = option },
@@ -1545,6 +1656,62 @@ fun CreateVMScreen(
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Custom date") },
                             placeholder = { Text("YYYY-MM-DD", color = secondaryText) },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(color = RedBoxTextPrimary)
+                        )
+                    }
+
+                    SectionCard(
+                        title = "v1.4.0 Turbo Optimizations & Input",
+                        subtitle = "Event-driven XHCI USB, Direct Touch tablet, HPET off & Big-Core pinning.",
+                        surfaceColor = surface
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("XHCI" to "USB 3.0 (Fast)", "UHCI" to "USB 1.1 (Win98/7)").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = usbController == id,
+                                    onClick = { usbController = id },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("Tablet" to "Direct Touch + Pad", "Mouse" to "Trackpad Only").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = pointerMode == id,
+                                    onClick = { pointerMode = id },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Disable HPET (Faster Windows TCG)", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = disableHpet, onCheckedChange = { disableHpet = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Dedicated VirtIO Disk IOThread", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = virtioIoThread, onCheckedChange = { virtioIoThread = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Big-Core Pinning + ADPF Boost", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = bigCorePinning, onCheckedChange = { bigCorePinning = it })
+                        }
+                    }
+
+                    SectionCard(
+                        title = "SLIRP Port Forwarding",
+                        subtitle = "Optional host->guest rules (e.g. tcp:2222-22,tcp:8080-80).",
+                        surfaceColor = surface
+                    ) {
+                        OutlinedTextField(
+                            value = portForwards,
+                            onValueChange = { portForwards = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("tcp:2222-22,tcp:8080-80", color = secondaryText) },
                             singleLine = true,
                             textStyle = androidx.compose.ui.text.TextStyle(color = RedBoxTextPrimary)
                         )
