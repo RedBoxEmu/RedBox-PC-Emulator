@@ -92,12 +92,34 @@ data class RedBoxAiSettings(
     val openAiModel: String = "gpt-4o-mini"
 )
 
+data class RedBoxAiVmFixProposal(
+    val targetVmIndex: Int,
+    val originalVm: VMModel,
+    val optimizedVm: VMModel,
+    val changes: List<String>
+)
+
+data class RedBoxAiVmBlueprint(
+    val title: String,
+    val summary: String,
+    val vm: VMModel
+)
+
+data class RedBoxAiRichReply(
+    val text: String,
+    val sourceLabel: String = "RedBox AI • Offline",
+    val fixProposal: RedBoxAiVmFixProposal? = null,
+    val vmBlueprint: RedBoxAiVmBlueprint? = null
+)
+
 data class RedBoxChatMessage(
     val id: Long,
     val isUser: Boolean,
     val text: String,
     val sourceLabel: String = "RedBox AI",
-    val timestamp: String = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+    val timestamp: String = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
+    val fixProposal: RedBoxAiVmFixProposal? = null,
+    val vmBlueprint: RedBoxAiVmBlueprint? = null
 )
 
 object RedBoxAiPrefs {
@@ -139,9 +161,9 @@ object RedBoxAiEngine {
         focusedVM: VMModel?,
         deviceSummary: String
     ): String = buildString {
-        appendLine("You are RedBox AI Assistant inside RedBox PC Emulator v1.4.0 for Android (QEMU 11.1.1 x86/x86_64 with RGE v2 Dirty-Rect NEON graphics engine).")
-        appendLine("Help the user configure virtual machines, boost QEMU TCG performance, install VirtIO drivers, troubleshoot boot/BSOD/network/audio/input issues, and use RedBox features concisely and accurately.")
-        appendLine("Key RedBox v1.4.0 features: XHCI USB 3.0 vs UHCI (use UHCI for Windows 7 SP1/XP/98), HPET Off, VirtIO SCSI + IOThread, Big.LITTLE ARM64 core pinning + Android ADPF, RGE v2 Dirty-Rect + live FPS cap, Direct Touch (usb-tablet) + 2-finger right-click, PC Keys Bar, Fill/Fit/4:3/16:9 Aspect Scaling, SLIRP Port Forwarding (host port 1024-65535), Two-Way Shared Folder (redbox_shared in Files tab), .redbox.json Export/Import, VMs Marketplace (Free OS, Drivers, Retro Games, Old Firefox, Apps), Theme Pack 1 + Light Mode.")
+        appendLine("You are RedBox AI Assistant v2 inside RedBox PC Emulator v1.5.0 for Android (QEMU 11.1.1 x86/x86_64 with RGE v2.2 Adaptive Idle-Throttle NEON graphics engine).")
+        appendLine("Help the user configure virtual machines, boost QEMU TCG performance, install VirtIO drivers, troubleshoot boot/BSOD/crash/network/audio/input issues, and use RedBox v1.5.0 features concisely and accurately.")
+        appendLine("Key RedBox v1.5.0 features: RGE v2.2 Adaptive Idle-Throttle + Thermal Auto-Pacing, Custom EDID Display Resolution & VRAM (16/32/64 MB), VMware SVGA-II & QXL VGA, Playback-Only Intel HDA (hda-output) & VirtIO Sound, Turbo (No-Flush) Disk Cache, ISO-Only LiveCD Boot, BIOS Boot Menu, VirtIO Memory Balloon, Virtual USB Flash Drive, Retro CRT Scanlines / Amber / Green Display Filter, Quick & Custom Keyboard Macros, Upgraded FPS Sparkline + Device Temp + Uptime HUD, Marketplace 2.0 (1-tap Mount, 1-tap LiveCD VM, built-in ZIP ISO extractor, TinyCorePure64, SliTaz Core64, ReactOS 0.4.15 LiveCD), Device Readiness Lab, VM Notes & Favorites, Full .redbox-backup.json Backup & Restore, Direct Touch, SLIRP Port Forwarding, Two-Way Shared Folder.")
         if (deviceSummary.isNotBlank()) {
             appendLine("Host device: $deviceSummary")
         }
@@ -159,7 +181,7 @@ object RedBoxAiEngine {
     }
 
     fun summarizeVm(vm: VMModel): String {
-        return "${vm.name} [arch=${vm.architecture}, RAM=${vm.ram}, cores=${vm.cpuCores}, CPU=${vm.cpuModel}, machine=${vm.machineType}, diskBus=${vm.diskInterface}, display=${vm.displayAdapter}, gfx=${vm.graphicsEngine}, sound=${vm.soundCard}, net=${vm.networkAdapter}, usb=${vm.usbController}, pointer=${vm.pointerMode}, hpetOff=${vm.disableHpet}, ioThread=${vm.virtioIoThread}, bigCore=${vm.bigCorePinning}, tcgCache=${vm.tcgCache}, mttcg=${vm.multiThreadedTcg}, disk='${vm.diskImageName.ifBlank { "none" }}', iso='${vm.isoImageName.ifBlank { "none" }}']"
+        return "${vm.name} [arch=${vm.architecture}, RAM=${vm.ram}, cores=${vm.cpuCores}, CPU=${vm.cpuModel}, machine=${vm.machineType}, diskBus=${vm.diskInterface}, cache=${vm.diskCacheMode}, display=${vm.displayAdapter} ${vm.displayResolution} ${vm.vramMb}MB, gfx=${vm.graphicsEngine}, sound=${vm.soundCard}, net=${vm.networkAdapter}, usb=${vm.usbController}, pointer=${vm.pointerMode}, hpetOff=${vm.disableHpet}, ioThread=${vm.virtioIoThread}, bigCore=${vm.bigCorePinning}, tcgCache=${vm.tcgCache}, mttcg=${vm.multiThreadedTcg}, bootMenu=${vm.bootMenu}, balloon=${vm.virtioBalloon}, disk='${vm.diskImageName.ifBlank { "none" }}', iso='${vm.isoImageName.ifBlank { "none" }}']"
     }
 
     /**
@@ -176,14 +198,15 @@ object RedBoxAiEngine {
         val isWinXp = "xp" in nameLower
         val isWin98OrDos = "98" in nameLower || "95" in nameLower || "dos" in nameLower
         val isLinux = "linux" in nameLower || "ubuntu" in nameLower || "alpine" in nameLower ||
-            "debian" in nameLower || "tinycore" in nameLower || "arch" in nameLower || "mint" in nameLower
+            "debian" in nameLower || "tinycore" in nameLower || "slitaz" in nameLower ||
+            "arch" in nameLower || "mint" in nameLower
 
         val findings = mutableListOf<String>()
         var score = 100
 
         // 1. Storage media check
         if (vm.diskImage.isBlank() && vm.isoImage.isBlank()) {
-            findings.add("No Disk Image or ISO attached yet — attach a disk (.qcow2/.img/.vhd) or bootable ISO in Edit VM or download TinyCore/Alpine from Market -> Free OS.")
+            findings.add("No Disk Image or ISO attached yet — attach a disk (.qcow2/.img/.vhd) or a LiveCD ISO (v1.5.0 supports ISO-only LiveCD boot with zero disk setup!).")
             score -= 15
         }
 
@@ -198,11 +221,11 @@ object RedBoxAiEngine {
             score -= 10
         }
 
-        // 3. Disk bus check
+        // 3. Disk bus check (advisory only for Windows — never auto-flipped to avoid BSOD 0x7B)
         if ((isWin10Or11 || isLinux) && vm.diskInterface.equals("IDE", ignoreCase = true)) {
-            val recommendedBus = if (isLinux) "VirtIO SCSI" else "AHCI (or VirtIO SCSI after installing VirtIO drivers)"
-            findings.add("Disk Bus is set to legacy IDE, which bottlenecks boot and app loading. Switch to $recommendedBus.")
-            score -= 15
+            val recommendedBus = if (isLinux) "VirtIO SCSI" else "AHCI (or VirtIO SCSI after installing VirtIO drivers — don't switch on an already-installed Windows disk without drivers!)"
+            findings.add("Disk Bus is set to legacy IDE, which bottlenecks boot and app loading. Recommended for fresh installs: $recommendedBus.")
+            score -= 12
         }
 
         // 4. Machine type check
@@ -212,8 +235,8 @@ object RedBoxAiEngine {
         }
 
         // 5. USB controller compatibility & performance
-        if (isWin7 && vm.usbController.equals("XHCI", ignoreCase = true)) {
-            findings.add("Windows 7 SP1 lacks built-in USB 3.0 XHCI drivers — mouse/keyboard may not respond! Switch USB Controller to 'UHCI' for Windows 7.")
+        if ((isWin7 || isWinXp || isWin98OrDos) && vm.usbController.equals("XHCI", ignoreCase = true)) {
+            findings.add("Windows 7/XP/98 lack built-in USB 3.0 XHCI drivers — mouse/keyboard may not respond! Switch USB Controller to 'UHCI'.")
             score -= 15
         } else if ((isWin10Or11 || isLinux) && vm.usbController.equals("UHCI", ignoreCase = true)) {
             findings.add("USB Controller is UHCI (1,000 Hz polling overhead). Switch to 'XHCI' (USB 3.0) to free up CPU cycles.")
@@ -222,7 +245,7 @@ object RedBoxAiEngine {
 
         // 6. RAM sizing
         if (isWin10Or11 && ramMb < 3072) {
-            findings.add("RAM is ${ramMb} MB. Windows 10/11 swaps heavily under 3 GB — raising RAM to 4096 MB makes it noticeably snappier if your device has 8 GB+ RAM.")
+            findings.add("RAM is ${ramMb} MB. Windows 10/11 swaps heavily under 3 GB — raising RAM to 4096 MB makes it snappier if your device has 8 GB+ RAM.")
             score -= 10
         }
         if (isWin98OrDos && ramMb > 512) {
@@ -230,30 +253,40 @@ object RedBoxAiEngine {
             score -= 12
         }
 
-        // 7. TCG & Turbo toggles
-        if (cores >= 4 && !vm.multiThreadedTcg) {
+        // 7. TCG, Stability & v1.5.0 Hardware tuning
+        if (cores >= 2 && !isWin98OrDos && !vm.multiThreadedTcg) {
             findings.add("Multi-Threaded TCG (MTTCG) is OFF with $cores cores. Enable MTTCG so each vCPU runs on its own thread.")
             score -= 12
         }
-        if (cores >= 6 && tcgMb < 512) {
-            findings.add("With $cores cores, raise TCG Cache to 512 MB or 1024 MB to minimize JIT code cache flushes.")
-            score -= 8
-        }
-        if (!vm.disableHpet) {
-            findings.add("Enable 'Disable HPET' in Turbo Tuning to eliminate high-frequency timer emulation overhead.")
-            score -= 8
-        }
-        if (!vm.bigCorePinning) {
-            findings.add("Enable 'Big-Core Pinning + ADPF' to keep QEMU vCPUs scheduled on your phone/tablet's fastest cores.")
+        if (tcgMb >= 1024) {
+            findings.add("TCG Cache is ${tcgMb} MB — on Android this reserves excessive native RAM and risks LMK kills. 256 MB is the sweet spot for speed + stability.")
+            score -= 10
+        } else if (cores >= 4 && tcgMb < 256) {
+            findings.add("TCG Cache is ${tcgMb} MB. Raise to 256 MB to reduce JIT code flushes.")
             score -= 6
         }
-        if ((vm.diskInterface.startsWith("VirtIO", ignoreCase = true)) && !vm.virtioIoThread) {
-            findings.add("Enable 'VirtIO Disk IOThread' so VirtIO disk I/O runs asynchronously off the main loop.")
-            score -= 6
+        if ((isWin10Or11 || isWin7) && cores >= 2 && vm.disableHpet) {
+            findings.add("'Disable HPET' is ON for multi-core Windows, which can cause TSC clock drift or hangs. Keep HPET enabled on Windows.")
+            score -= 8
+        } else if (isLinux && !vm.disableHpet) {
+            findings.add("On Linux, enabling 'Disable HPET' reduces timer emulation traps.")
+            score -= 5
+        }
+        if (vm.virtioIoThread) {
+            findings.add("'VirtIO Disk IOThread' adds extra thread contention on mobile ARM64 CPUs; turning it OFF improves stability.")
+            score -= 5
         }
         if (vm.graphicsEngine != "RGE") {
-            findings.add("Switch Graphics Engine to 'RGE' (RGE v2 Dirty-Rect NEON) for faster frame presentation and live FPS telemetry.")
+            findings.add("Switch Graphics Engine to 'RGE' (RGE v2.2 Adaptive Idle-Throttle NEON) for smoother frame pacing, lower heat, and live FPS telemetry.")
             score -= 10
+        }
+        if ((isWin10Or11 || isWin7 || isLinux) && vm.displayResolution == "Auto") {
+            findings.add("Set Custom EDID Resolution to '1280x720' (with 32 MB VRAM) so the guest OS boots straight into crisp widescreen HD.")
+            score -= 5
+        }
+        if (vm.vramMb < 32 && (isWin10Or11 || isWin7 || isLinux)) {
+            findings.add("Video RAM is ${vm.vramMb} MB — bumping VRAM to 32 MB improves desktop compositing and widescreen modes.")
+            score -= 4
         }
         if ((isWin10Or11 || isWin7 || isWinXp) && vm.displayAdapter == "VirtIO VGA" && vm.threeDAcceleration) {
             findings.add("VirGL 3D Acceleration is only supported on Linux guests; disable 3D Acceleration for Windows guests to avoid black screens.")
@@ -264,10 +297,10 @@ object RedBoxAiEngine {
         return buildString {
             appendLine("VM Audit: ${vm.name}")
             appendLine("Optimization Score: $clampedScore / 100")
-            appendLine("Specs: ${vm.architecture} • ${vm.ram} • ${vm.cpuCores} (${vm.cpuModel}) • ${vm.machineType.uppercase(Locale.US)} • ${vm.diskInterface} • ${vm.usbController} • ${vm.graphicsEngine}")
+            appendLine("Specs: ${vm.architecture} • ${vm.ram} • ${vm.cpuCores} (${vm.cpuModel}) • ${vm.machineType.uppercase(Locale.US)} • ${vm.diskInterface} (${vm.diskCacheMode}) • ${vm.displayAdapter} ${vm.displayResolution} (${vm.vramMb}MB) • ${vm.usbController} • ${vm.graphicsEngine}")
             appendLine()
             if (findings.isEmpty()) {
-                appendLine("This VM is already tuned cleanly for RedBox v1.4.0! Pro tip: if you don't need audio, setting Sound Card to 'None (Max Speed)' gives another 5–10% FPS/CPU boost.")
+                appendLine("This VM is already tuned cleanly for RedBox v1.5.0! Pro tip: use 'Turbo (No-Flush)' Disk Cache while installing Windows for 2x–4x faster setup, or set Sound Card to 'None (Max Speed)' when you don't need audio.")
             } else {
                 appendLine("Recommended Upgrades:")
                 findings.forEachIndexed { idx, tip ->
@@ -275,6 +308,481 @@ object RedBoxAiEngine {
                 }
             }
         }.trim()
+    }
+
+    /**
+     * Builds a safe, non-breaking 1-tap optimization proposal for a saved VM.
+     * Deliberately NEVER flips an existing Windows VM's IDE bus to AHCI/VirtIO
+     * (which could trigger BSOD 0x7B INACCESSIBLE_BOOT_DEVICE on installed OSes).
+     */
+    fun buildOptimizationProposal(vm: VMModel, vmIndex: Int): RedBoxAiVmFixProposal? {
+        if (vmIndex < 0) return null
+        val nameLower = vm.name.lowercase(Locale.US)
+        val cores = vm.cpuCores.filter { it.isDigit() }.toIntOrNull() ?: 1
+        val tcgMb = vm.tcgCache.substringBefore(" ").toIntOrNull() ?: 256
+
+        val isWin10Or11 = "10" in nameLower || "11" in nameLower || "win10" in nameLower || "win11" in nameLower
+        val isWin7 = ("win" in nameLower && "7" in nameLower) || "win7" in nameLower
+        val isWinXp = "xp" in nameLower
+        val isWin98OrDos = "98" in nameLower || "95" in nameLower || "dos" in nameLower
+        val isLinux = "linux" in nameLower || "ubuntu" in nameLower || "alpine" in nameLower ||
+            "debian" in nameLower || "tinycore" in nameLower || "slitaz" in nameLower ||
+            "arch" in nameLower || "mint" in nameLower
+
+        var next = vm
+        val changes = mutableListOf<String>()
+
+        if (next.graphicsEngine != "RGE") {
+            changes.add("Graphics Engine: ${next.graphicsEngine} -> RGE (v2.2 Adaptive NEON)")
+            next = next.copy(graphicsEngine = "RGE")
+        }
+
+        if ((isWin10Or11 || isLinux) && next.cpuModel in listOf("n270", "coreduo", "Default")) {
+            val targetCpu = if (isLinux) "Skylake-Client" else "Haswell"
+            changes.add("CPU Model: ${next.cpuModel} -> $targetCpu")
+            next = next.copy(cpuModel = targetCpu)
+        }
+
+        if ((isWin7 || isWinXp || isWin98OrDos) && next.usbController.equals("XHCI", ignoreCase = true)) {
+            changes.add("USB Controller: XHCI -> UHCI (Windows 7/XP/98 input compatibility)")
+            next = next.copy(usbController = "UHCI")
+        } else if ((isWin10Or11 || isLinux) && next.usbController.equals("UHCI", ignoreCase = true)) {
+            changes.add("USB Controller: UHCI -> XHCI (lower polling CPU overhead)")
+            next = next.copy(usbController = "XHCI")
+        }
+
+        if (tcgMb >= 1024 || (cores >= 4 && tcgMb < 256)) {
+            changes.add("TCG Cache: ${next.tcgCache} -> 256 MB (safe zero-OOM sweet spot)")
+            next = next.copy(tcgCache = "256 MB")
+        }
+
+        if (isWin98OrDos && next.multiThreadedTcg) {
+            changes.add("MTTCG: ON -> OFF (retro single-core stability)")
+            next = next.copy(multiThreadedTcg = false)
+        } else if (!isWin98OrDos && cores >= 2 && !next.multiThreadedTcg) {
+            changes.add("MTTCG: OFF -> ON ($cores cores parallel execution)")
+            next = next.copy(multiThreadedTcg = true)
+        }
+
+        if ((isWin10Or11 || isWin7) && cores >= 2 && next.disableHpet) {
+            changes.add("Disable HPET: ON -> OFF (prevents multi-core Windows hangs)")
+            next = next.copy(disableHpet = false)
+        } else if (isLinux && !next.disableHpet) {
+            changes.add("Disable HPET: OFF -> ON (faster Linux timers)")
+            next = next.copy(disableHpet = true)
+        }
+
+        if (next.virtioIoThread) {
+            changes.add("VirtIO IOThread: ON -> OFF (reduces mobile thread contention)")
+            next = next.copy(virtioIoThread = false)
+        }
+
+        if ((isWin10Or11 || isWin7 || isWinXp) && next.threeDAcceleration) {
+            changes.add("3D Acceleration: ON -> OFF (VirGL is Linux-only)")
+            next = next.copy(threeDAcceleration = false)
+        }
+
+        if ((isWin10Or11 || isWin7 || isLinux) && next.displayResolution == "Auto") {
+            changes.add("Display Resolution: Auto -> 1280x720 (crisp EDID HD)")
+            next = next.copy(displayResolution = "1280x720")
+        }
+
+        if ((isWin10Or11 || isWin7 || isLinux) && next.vramMb < 32) {
+            changes.add("Video RAM: ${next.vramMb} MB -> 32 MB")
+            next = next.copy(vramMb = 32)
+        }
+
+        if (!next.bigCorePinning) {
+            changes.add("Performance Tuning (ADPF): OFF -> ON")
+            next = next.copy(bigCorePinning = true)
+        }
+
+        if (changes.isEmpty()) return null
+        return RedBoxAiVmFixProposal(
+            targetVmIndex = vmIndex,
+            originalVm = vm,
+            optimizedVm = next,
+            changes = changes
+        )
+    }
+
+    /**
+     * Generates a ready-to-create VMModel blueprint when the user asks AI to create/build a PC.
+     */
+    fun buildVmFromPrompt(prompt: String): RedBoxAiVmBlueprint? {
+        val lower = prompt.lowercase(Locale.US)
+        val wantsCreate = containsAny(
+            lower,
+            "build a", "build me", "create a", "create me", "make a", "make me",
+            "new vm", "generate vm", "setup a", "set up a", "design a"
+        )
+        if (!wantsCreate) return null
+
+        return when {
+            containsAny(lower, "reactos") -> RedBoxAiVmBlueprint(
+                title = "ReactOS 0.4.15 PC",
+                summary = "x86 • 1024 MB • 1 Core • PC • IDE • Standard VGA 1024x768 • AC97 • RTL8139 • UHCI",
+                vm = VMModel(
+                    name = "ReactOS 0.4.15",
+                    architecture = "x86",
+                    ram = "1024 MB",
+                    cpuCores = "1 Core",
+                    cpuModel = "core2duo",
+                    machineType = "pc",
+                    diskInterface = "IDE",
+                    displayAdapter = "Standard VGA",
+                    displayResolution = "1024x768",
+                    vramMb = 32,
+                    graphicsEngine = "RGE",
+                    soundCard = "AC97",
+                    networkAdapter = "Realtek RTL8139",
+                    usbController = "UHCI",
+                    pointerMode = "Tablet",
+                    bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                    bootMenu = true,
+                    multiThreadedTcg = false,
+                    tcgCache = "256 MB",
+                    disableHpet = false,
+                    virtioIoThread = false,
+                    bigCorePinning = true,
+                    notes = "Built by RedBox AI v2 for ReactOS LiveCD/Install ISO."
+                )
+            )
+
+            containsAny(lower, "windows 11", "win 11", "win11", "windows 10", "win 10", "win10") -> {
+                val isWin11 = containsAny(lower, "11")
+                val label = if (isWin11) "Windows 11 Turbo" else "Windows 10 Turbo"
+                RedBoxAiVmBlueprint(
+                    title = label,
+                    summary = "x86_64 • 4096 MB • 4 Cores (Haswell) • Q35 • AHCI (Turbo Cache) • 1280x720 32MB • XHCI • E1000E",
+                    vm = VMModel(
+                        name = label,
+                        architecture = "x86_64",
+                        ram = "4096 MB",
+                        cpuCores = "4 Cores",
+                        cpuModel = "Haswell",
+                        machineType = "q35",
+                        diskInterface = "AHCI",
+                        diskCacheMode = "Turbo (No-Flush)",
+                        displayAdapter = "Standard VGA",
+                        displayResolution = "1280x720",
+                        vramMb = 32,
+                        graphicsEngine = "RGE",
+                        soundCard = "Intel HDA",
+                        networkAdapter = "Intel E1000E",
+                        usbController = "XHCI",
+                        pointerMode = "Tablet",
+                        bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                        bootMenu = true,
+                        multiThreadedTcg = true,
+                        tcgCache = "256 MB",
+                        disableHpet = false,
+                        virtioIoThread = false,
+                        bigCorePinning = true,
+                        notes = "Built by RedBox AI v2. Tip: switch Disk Cache back to Writeback after OS setup if you want maximum crash-safety."
+                    )
+                )
+            }
+
+            containsAny(lower, "windows 7", "win 7", "win7") -> RedBoxAiVmBlueprint(
+                title = "Windows 7 Fast",
+                summary = "x86_64 • 2048 MB • 4 Cores (SandyBridge) • PC • AHCI • 1280x720 32MB • UHCI • E1000",
+                vm = VMModel(
+                    name = "Windows 7 Fast",
+                    architecture = "x86_64",
+                    ram = "2048 MB",
+                    cpuCores = "4 Cores",
+                    cpuModel = "SandyBridge",
+                    machineType = "pc",
+                    diskInterface = "AHCI",
+                    diskCacheMode = "Turbo (No-Flush)",
+                    displayAdapter = "Standard VGA",
+                    displayResolution = "1280x720",
+                    vramMb = 32,
+                    graphicsEngine = "RGE",
+                    soundCard = "Intel HDA",
+                    networkAdapter = "Intel E1000",
+                    usbController = "UHCI",
+                    pointerMode = "Tablet",
+                    bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                    bootMenu = true,
+                    multiThreadedTcg = true,
+                    tcgCache = "256 MB",
+                    disableHpet = false,
+                    virtioIoThread = false,
+                    bigCorePinning = true,
+                    notes = "Built by RedBox AI v2 with UHCI for built-in Windows 7 mouse/keyboard support."
+                )
+            )
+
+            containsAny(lower, "windows xp", "win xp", "winxp", "xp") -> RedBoxAiVmBlueprint(
+                title = "Windows XP SP3 Retro",
+                summary = "x86 • 1024 MB • 2 Cores (core2duo) • PC • IDE • 1024x768 32MB • AC97 • RTL8139 • UHCI",
+                vm = VMModel(
+                    name = "Windows XP SP3",
+                    architecture = "x86",
+                    ram = "1024 MB",
+                    cpuCores = "2 Cores",
+                    cpuModel = "core2duo",
+                    machineType = "pc",
+                    diskInterface = "IDE",
+                    diskCacheMode = "Writeback",
+                    displayAdapter = "Standard VGA",
+                    displayResolution = "1024x768",
+                    vramMb = 32,
+                    graphicsEngine = "RGE",
+                    soundCard = "AC97",
+                    networkAdapter = "Realtek RTL8139",
+                    usbController = "UHCI",
+                    pointerMode = "Tablet",
+                    bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                    bootMenu = true,
+                    multiThreadedTcg = true,
+                    tcgCache = "256 MB",
+                    disableHpet = false,
+                    virtioIoThread = false,
+                    bigCorePinning = true,
+                    notes = "Built by RedBox AI v2 for Windows XP SP3 games & classic apps."
+                )
+            )
+
+            containsAny(lower, "98", "95", "dos", "freedos", "retro") -> {
+                val isDos = "dos" in lower && "98" !in lower
+                RedBoxAiVmBlueprint(
+                    title = if (isDos) "FreeDOS / MS-DOS Retro" else "Windows 98 SE Retro",
+                    summary = if (isDos) {
+                        "x86 • 128 MB • 1 Core (n270) • PC • IDE • 800x600 • SB16 • NE2000"
+                    } else {
+                        "x86 • 256 MB • 1 Core (n270) • PC • IDE • Cirrus VGA • SB16 • PCnet • Mouse"
+                    },
+                    vm = VMModel(
+                        name = if (isDos) "FreeDOS Retro" else "Windows 98 SE",
+                        architecture = "x86",
+                        ram = if (isDos) "128 MB" else "256 MB",
+                        cpuCores = "1 Core",
+                        cpuModel = "n270",
+                        machineType = "pc",
+                        diskInterface = "IDE",
+                        diskCacheMode = "Writeback",
+                        displayAdapter = if (isDos) "Standard VGA" else "Cirrus VGA",
+                        displayResolution = "800x600",
+                        vramMb = 16,
+                        graphicsEngine = "RGE",
+                        soundCard = "Sound Blaster 16",
+                        networkAdapter = if (isDos) "NE2000 (PCI)" else "AMD PCnet",
+                        usbController = "UHCI",
+                        pointerMode = "Mouse",
+                        bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                        bootMenu = true,
+                        multiThreadedTcg = false,
+                        tcgCache = "128 MB",
+                        disableHpet = false,
+                        virtioIoThread = false,
+                        bigCorePinning = true,
+                        notes = "Built by RedBox AI v2 for classic DOS / 9x software."
+                    )
+                )
+            }
+
+            containsAny(lower, "linux", "ubuntu", "alpine", "tinycore", "slitaz", "debian", "coding", "dev", "server") -> {
+                val isLight = containsAny(lower, "tinycore", "slitaz", "alpine", "light", "fast")
+                RedBoxAiVmBlueprint(
+                    title = if (isLight) "Lightweight Linux Live" else "Linux Desktop Turbo",
+                    summary = "x86_64 • ${if (isLight) "1024 MB • 2 Cores" else "2048 MB • 4 Cores"} (Skylake-Client) • Q35 • VirtIO SCSI • 1280x720 32MB • VirtIO Net & Sound • XHCI",
+                    vm = VMModel(
+                        name = if (isLight) "Linux Live Fast" else "Linux Desktop Turbo",
+                        architecture = "x86_64",
+                        ram = if (isLight) "1024 MB" else "2048 MB",
+                        cpuCores = if (isLight) "2 Cores" else "4 Cores",
+                        cpuModel = "Skylake-Client",
+                        machineType = "q35",
+                        diskInterface = "VirtIO SCSI",
+                        diskCacheMode = "Turbo (No-Flush)",
+                        displayAdapter = "Standard VGA",
+                        displayResolution = "1280x720",
+                        vramMb = 32,
+                        graphicsEngine = "RGE",
+                        soundCard = "VirtIO Sound",
+                        networkAdapter = "VirtIO Network",
+                        usbController = "XHCI",
+                        pointerMode = "Tablet",
+                        bootPriority = "CD/DVD ISO First",
+                    diskImage = "",
+                    diskImageName = "",
+                    isoImage = "",
+                    isoImageName = "",
+                        bootMenu = true,
+                        virtioBalloon = true,
+                        multiThreadedTcg = true,
+                        tcgCache = "256 MB",
+                        disableHpet = true,
+                        virtioIoThread = false,
+                        bigCorePinning = true,
+                        notes = "Built by RedBox AI v2. Ready for ISO-only LiveCD boot or QCOW2 installation!"
+                    )
+                )
+            }
+
+            else -> null
+        }
+    }
+
+    /**
+     * Crash & Log Doctor — analyzes RedBoxSupportLog output and pinpoints likely causes & fixes.
+     */
+    fun diagnoseSupportLog(reportText: String, savedVMs: List<VMModel>): String {
+        val clean = reportText.trim()
+        if (clean.isBlank()) {
+            return """
+            Crash & Log Doctor:
+            No diagnostic log entries have been captured in this session yet.
+
+            To capture a trace:
+            1. Start your VM (if it stops, lags, or fails to boot, RedBox automatically records events).
+            2. Come back here and tap "Diagnose last run", or open Settings -> Diagnostic Log to export the full report.
+            """.trimIndent()
+        }
+
+        val lower = clean.lowercase(Locale.US)
+        val clues = mutableListOf<String>()
+
+        if (containsAny(lower, "out of memory", "oom", "cannot allocate", "enomem", "memory guard", "clamped", "low memory")) {
+            clues.add("Memory Pressure / Android LMK: Your VM RAM + TCG Cache exceeded safe Android free memory. Lower VM RAM by 512–1024 MB and set TCG Cache to 256 MB (or enable VirtIO Memory Balloon on Linux).")
+        }
+        if (containsAny(lower, "died", "service disconnected", "killed", "sigkill", "sigsegv", "terminated unexpectedly")) {
+            clues.add("VM Process Stopped Unexpectedly: Usually caused by Android killing the :qemu process for high RAM or an incompatible guest driver. Check Device Readiness Lab for safe RAM limits, keep TCG Cache at 256 MB, and disable 3D Acceleration on Windows.")
+        }
+        if (containsAny(lower, "eacces", "permission", "fd failed", "get_fd", "could not open", "no such file")) {
+            clues.add("Storage / File Access Error: Android's storage permission for your disk or ISO expired or the file was moved. Re-select your Disk Image / ISO in Edit VM.")
+        }
+        if (containsAny(lower, "no bootable", "boot failed", "cannot find boot")) {
+            clues.add("No Bootable Media: Verify your ISO or Disk Image is attached, set Boot Priority to 'CD-ROM First' when installing, or enable BIOS Boot Menu (v1.5.0) to pick the boot device manually.")
+        }
+        if (containsAny(lower, "thermal", "throttl", "severe", "critical")) {
+            clues.add("Thermal Throttling Detected: Your device got warm. RGE v2.2 auto-paces FPS when warm — capping FPS to 30 Hz and using 2–4 cores helps keep temperatures cool.")
+        }
+        if (containsAny(lower, "audio", "aaudio", "opensl", "snd")) {
+            clues.add("Audio Subsystem Notice: If audio crackles or stalls a VM, try 'VirtIO Sound' (Linux/Win+VirtIO), 'Intel HDA' (playback-only in v1.5.0), or 'None (Max Speed)'.")
+        }
+        if (containsAny(lower, "xhci", "usb")) {
+            clues.add("USB Controller Notice: Windows 7 SP1, XP, and 98 require USB Controller = 'UHCI' instead of XHCI.")
+        }
+
+        val recentLines = clean.lines()
+            .filter { it.isNotBlank() && !it.startsWith("===") && !it.startsWith("App:") && !it.startsWith("Device:") }
+            .takeLast(6)
+
+        return buildString {
+            appendLine("Crash & Log Doctor Report")
+            appendLine("VMs inspected: ${savedVMs.size}")
+            appendLine()
+            if (clues.isEmpty()) {
+                appendLine("No critical crash signatures found in the recent log buffer.")
+                appendLine("If a VM feels sluggish or freezes inside Windows/Linux:")
+                appendLine("1. Ask me \"Auto-optimize my VM\" for a 1-tap safe tuning card.")
+                appendLine("2. Check Settings -> Device Readiness Lab to verify safe RAM & thermal headroom.")
+                appendLine("3. Try 'Turbo (No-Flush)' Disk Cache during OS installation.")
+            } else {
+                appendLine("Detected Issues & Fixes:")
+                clues.forEachIndexed { i, clue ->
+                    appendLine("${i + 1}. $clue")
+                }
+            }
+            if (recentLines.isNotEmpty()) {
+                appendLine()
+                appendLine("Recent Log Tail:")
+                recentLines.forEach { line ->
+                    appendLine("• ${line.take(120)}")
+                }
+            }
+        }.trim()
+    }
+
+    fun generateOfflineRichReply(
+        prompt: String,
+        savedVMs: List<VMModel>,
+        focusedVM: VMModel? = null,
+        focusedVmIndex: Int = -1,
+        deviceSummary: String = "",
+        supportLogReport: String = ""
+    ): RedBoxAiRichReply {
+        val q = prompt.trim()
+        val lower = q.lowercase(Locale.US)
+
+        // 1. Check for AI VM Builder ("Build a Windows XP VM", "Create a Linux VM", etc.)
+        val blueprint = buildVmFromPrompt(q)
+        if (blueprint != null) {
+            return RedBoxAiRichReply(
+                text = "I designed a tuned RedBox v1.5.0 blueprint for **${blueprint.title}**!\n\n${blueprint.summary}\n\nTap \"Create This VM\" below to add it directly to your Library (you can attach an ISO/disk or mount one in 1 tap from Market).",
+                sourceLabel = "RedBox AI v2 • VM Builder",
+                vmBlueprint = blueprint
+            )
+        }
+
+        // 2. Check for Crash & Log Doctor
+        if (containsAny(lower, "diagnose last", "log doctor", "why did", "last run", "last crash", "support log", "crash log", "stopped vm")) {
+            return RedBoxAiRichReply(
+                text = diagnoseSupportLog(supportLogReport, savedVMs),
+                sourceLabel = "RedBox AI v2 • Log Doctor"
+            )
+        }
+
+        // Resolve target VM + its index in savedVMs
+        val namedIdx = savedVMs.indexOfFirst { vm ->
+            vm.name.length >= 3 && lower.contains(vm.name.lowercase(Locale.US))
+        }
+        val targetIdx = when {
+            namedIdx >= 0 -> namedIdx
+            focusedVmIndex in savedVMs.indices -> focusedVmIndex
+            focusedVM != null -> savedVMs.indexOfFirst { it.name == focusedVM.name }
+            savedVMs.isNotEmpty() -> 0
+            else -> -1
+        }
+        val targetVm = if (targetIdx in savedVMs.indices) savedVMs[targetIdx] else (focusedVM ?: savedVMs.firstOrNull())
+
+        // 3. Check for Audit / Auto-Optimize with 1-tap Fix Proposal
+        if (containsAny(lower, "audit", "analy", "check my vm", "my vm", "my config", "review my", "inspect", "auto-optim", "auto optim", "fix my vm", "optimize ")) {
+            if (targetVm != null) {
+                val auditText = auditVm(targetVm)
+                val proposal = if (targetIdx >= 0) buildOptimizationProposal(targetVm, targetIdx) else null
+                val suffix = if (proposal != null) {
+                    "\n\nI prepared ${proposal.changes.size} safe 1-tap fix${if (proposal.changes.size == 1) "" else "es"} below (your disk bus is left untouched so existing Windows installs stay bootable)."
+                } else ""
+                return RedBoxAiRichReply(
+                    text = auditText + suffix,
+                    sourceLabel = if (proposal != null) "RedBox AI v2 • Auto-Optimizer" else "RedBox AI v2 • VM Audit",
+                    fixProposal = proposal
+                )
+            }
+        }
+
+        val plain = generateOfflineReply(
+            prompt = q,
+            savedVMs = savedVMs,
+            focusedVM = targetVm,
+            deviceSummary = deviceSummary
+        )
+        return RedBoxAiRichReply(text = plain, sourceLabel = "RedBox AI v2 • Offline")
     }
 
     fun generateOfflineReply(
@@ -298,24 +806,24 @@ object RedBoxAiEngine {
                 if (targetVm != null) {
                     auditVm(targetVm)
                 } else {
-                    "You haven't created any VMs yet!\n\nTap 'New Machine' on Home -> pick one of the 6 one-tap OS Quick-Setup Templates (Windows 10/11 Turbo, Windows 7 Fast, Windows XP, Windows 98 SE, Linux Desktop Turbo, or FreeDOS) -> attach your ISO/disk image, and ask me again to audit it."
+                    "You haven't created any VMs yet!\n\nSay \"Build a Windows XP VM\" or \"Build a Linux VM\" right here for 1-tap creation, or tap 'New Machine' on Home -> pick an OS Quick-Setup Template!"
                 }
             }
 
             // 2. VirtIO Drivers guide
             containsAny(lower, "virtio", "driver", "viostor", "vioscsi", "netkvm") -> {
                 """
-                VirtIO Drivers Installation Guide (RedBox v1.4.0):
+                VirtIO Drivers Installation Guide (RedBox v1.5.0):
                 1. Open the Market tab -> Drivers -> download "VirtIO-Win Stable Drivers ISO" (Windows 10/11) or "VirtIO-Win Legacy ISO" (Windows XP/7).
                    Tip: For an already-installed Windows VM, the lightweight ~28 MB "VirtIO Guest Tools (64-bit)" MSI can be copied straight to your Shared Folder!
-                2. In Market, tap "Save to Downloads" (for ISOs) or "Copy to Shared Folder" (for MSI).
-                3. Open your VM -> Edit Configuration -> attach the ISO as "Driver ISO (CD-ROM 2)".
-                4. Inside Windows Setup ("Load Driver") or Device Manager, browse the VirtIO CD drive:
+                2. In Marketplace 2.0, tap "Mount on VM..." right inside the item card to attach it as Driver ISO (CD-ROM 2) in 1 tap!
+                3. Inside Windows Setup ("Load Driver") or Device Manager, browse the VirtIO CD drive:
                    • Storage (VirtIO SCSI): vioscsi\<winver>\amd64
                    • Storage (VirtIO Block): viostor\<winver>\amd64
                    • Network: NetKVM\<winver>\amd64
                    • Display: viogpu\<winver>\amd64
-                5. Once installed, switch your VM to VirtIO SCSI + IOThread + VirtIO Network for maximum disk and internet speed!
+                   • Sound (new in v1.5.0!): viosnd\<winver>\amd64
+                4. Once installed, switch your VM to VirtIO SCSI + VirtIO Network + VirtIO Sound for maximum speed!
                 """.trimIndent()
             }
 
@@ -325,102 +833,101 @@ object RedBoxAiEngine {
                     "\n\n---\n" + auditVm(targetVm)
                 } else ""
                 """
-                Best Settings for Windows 10 / 11 (Turbo Preset):
-                • Architecture: x86_64
-                • RAM: 4096 MB (minimum 2048 MB for lightweight builds)
-                • CPU: 4–6 cores • Model: Haswell or Skylake-Client • MTTCG: ON • TCG Cache: 512–1024 MB
-                • Machine Type: Q35
-                • Disk Bus: AHCI during setup (or VirtIO SCSI with Driver ISO mounted)
+                Best Settings for Windows 10 / 11 (RedBox v1.5.0):
+                • Architecture: x86_64 • Machine Type: Q35
+                • RAM: 4096 MB (check Device Readiness Lab for your device's safe max!)
+                • CPU: 4 Cores • Model: Haswell • MTTCG: ON • TCG Cache: 256 MB (zero-OOM sweet spot)
+                • Disk Bus: AHCI • Disk Cache: "Turbo (No-Flush)" during setup for 2x–4x faster installs!
                 • USB Controller: XHCI (USB 3.0) • Pointer: Tablet (Direct Touch)
-                • Display: Standard VGA • Graphics Engine: RGE v2 (3D Accel OFF for Windows)
-                • Network: Intel E1000E (built-in driver) or VirtIO Network
-                • Turbo Flags: Disable HPET = ON, IOThread = ON, Big-Core Pinning = ON
-                • Speed Hack: Set Sound Card to "None (Max Speed)" if you don't need audio.$auditNote
+                • Display: Standard VGA • Resolution: 1280x720 • VRAM: 32 MB • Graphics Engine: RGE v2.2 (3D Accel OFF)
+                • Network: Intel E1000E (built-in) or VirtIO Network
+                • Audio: Intel HDA (playback-only hda-output in v1.5.0) or "None (Max Speed)"
+                • Stability: Keep Disable HPET = OFF on multi-core Windows.$auditNote
                 """.trimIndent()
             }
 
             // 4. Windows 7 guide
             containsAny(lower, "windows 7", "win 7", "win7") -> {
                 """
-                Best Settings for Windows 7 SP1:
+                Best Settings for Windows 7 SP1 (RedBox v1.5.0):
                 • Architecture: x86_64 (or x86 for 32-bit ISO)
-                • RAM: 2048 MB • CPU: 4 cores • Model: SandyBridge • TCG Cache: 512 MB
-                • Machine Type: PC (i440FX) • Disk Bus: AHCI
-                • IMPORTANT — USB Controller: Set to UHCI! Windows 7 SP1 does not include USB 3.0 XHCI drivers out of the box, so XHCI can make mouse/keyboard unresponsive.
+                • RAM: 2048 MB • CPU: 4 cores • Model: SandyBridge • TCG Cache: 256 MB
+                • Machine Type: PC (i440FX) • Disk Bus: AHCI • Disk Cache: Turbo (No-Flush) during install
+                • Display: Standard VGA • 1280x720 • 32 MB VRAM • RGE v2.2
+                • IMPORTANT — USB Controller: Set to UHCI! Windows 7 SP1 lacks built-in USB 3.0 XHCI drivers.
                 • Pointer: Tablet (Direct Touch) • Network: Intel E1000 • Sound: Intel HDA
-                • For VirtIO drivers on Win 7, use "VirtIO-Win Legacy ISO (XP / 7)" from Market -> Drivers.
+                • For VirtIO drivers on Win 7, use "VirtIO-Win Legacy ISO (XP / 7)" from Market -> Drivers (1-tap Mount!).
                 """.trimIndent()
             }
 
-            // 5. Windows XP / 98 / DOS retro guide
-            containsAny(lower, "windows xp", "win xp", "winxp", "windows 98", "win98", "win 98", "freedos", "ms-dos", "dos", "retro") -> {
+            // 5. Windows XP / 98 / DOS / ReactOS retro guide
+            containsAny(lower, "windows xp", "win xp", "winxp", "windows 98", "win98", "win 98", "freedos", "ms-dos", "dos", "retro", "reactos", "crt") -> {
                 """
-                Best Retro PC Settings:
+                Best Retro PC Settings (RedBox v1.5.0):
                 • Windows XP SP3:
-                  x86 • 1024 MB RAM • 2 cores (core2duo) • PC • IDE • Standard VGA • AC97 • Realtek RTL8139 • UHCI • Tablet
+                  x86 • 1024 MB RAM • 2 cores (core2duo) • PC • IDE • Standard VGA 1024x768 (32 MB) • AC97 • Realtek RTL8139 • UHCI • Tablet
                 • Windows 98 SE:
                   x86 • 256 MB RAM (stay <= 512 MB!) • 1 core (n270) • MTTCG OFF • PC • IDE • Cirrus VGA • Sound Blaster 16 • AMD PCnet • UHCI • Mouse
-                • MS-DOS / FreeDOS:
-                  x86 • 128 MB RAM • 1 core (n270) • MTTCG OFF • PC • IDE • Standard VGA • Sound Blaster 16 • NE2000 (PCI)
-                  Tip: Grab FreeDOS 1.3 LiveCD or Freedoom / Chocolate Doom right inside Market!
+                • MS-DOS / FreeDOS & ReactOS 0.4.15:
+                  Download FreeDOS 1.3 or ReactOS 0.4.15 LiveCD in Market -> Free OS, tap "Extract ISO", and tap "Create Live VM" to boot instantly with zero disk setup!
+                • Retro Visuals: Enable the optional CRT Scanlines / Warm Amber / Retro Green filter from the in-VM Display menu!
                 """.trimIndent()
             }
 
             // 6. Linux guide
-            containsAny(lower, "linux", "ubuntu", "alpine", "tinycore", "debian", "arch", "mint") -> {
+            containsAny(lower, "linux", "ubuntu", "alpine", "tinycore", "slitaz", "debian", "arch", "mint") -> {
                 """
-                Best Settings for Linux Desktop / Server (Turbo):
+                Best Settings for Linux Desktop / LiveCD (RedBox v1.5.0):
                 • Architecture: x86_64 • Machine: Q35
-                • CPU: 4 cores • Skylake-Client • MTTCG ON • TCG Cache: 512 MB
-                • Disk Bus: VirtIO SCSI + IOThread ON (Linux has built-in VirtIO drivers!)
-                • Network: VirtIO Network (fastest) • USB: XHCI • Pointer: Tablet
-                • Display: VirtIO VGA (or Standard VGA) + RGE v2
-                • Quick Test ISOs: Open Market -> Free OS to download TinyCore Linux 15 (~23 MB, boots to GUI in seconds) or Alpine Linux Virt (~65 MB, built for VirtIO + SSH port forwarding).
+                • CPU: 2–4 cores • Skylake-Client • MTTCG ON • TCG Cache: 256 MB • Disable HPET: ON
+                • Disk Bus: VirtIO SCSI • Disk Cache: Turbo (No-Flush) • VirtIO Memory Balloon: ON
+                • Network: VirtIO Network • Sound: VirtIO Sound (new in v1.5.0!) • USB: XHCI • Pointer: Tablet
+                • Display: Standard VGA or VirtIO VGA • 1280x720 (32 MB VRAM) • RGE v2.2
+                • Instant LiveCD Boot: Open Market -> Free OS for TinyCore 15, TinyCorePure64, SliTaz Core64, or Alpine Virt and tap "Create Live VM" — boots straight from ISO with zero disk image needed!
                 """.trimIndent()
             }
 
             // 7. Troubleshooting: BSOD / Black Screen / Boot Failure / Crash
             containsAny(lower, "bsod", "blue screen", "black screen", "won't boot", "not booting", "no bootable", "stuck", "freeze", "crash", "error", "inaccessible") -> {
                 """
-                RedBox Troubleshooting Checklist:
+                RedBox v1.5.0 Troubleshooting Checklist:
                 1. "No bootable device":
-                   • Make sure your Disk Image or Primary ISO is attached in Edit VM.
-                   • When installing an OS from an ISO, set Boot Priority to "CD-ROM First".
+                   • Attach a Disk Image or Primary ISO in Edit VM (v1.5.0 supports ISO-only LiveCD boot!).
+                   • Set Boot Priority to "CD-ROM First" or enable "BIOS Boot Menu" (press Esc at boot to choose drive).
                 2. BSOD 0x7B (INACCESSIBLE_BOOT_DEVICE) on Windows:
-                   • Your Windows install expects the same disk controller it was installed with (IDE vs AHCI vs VirtIO). Switch Disk Interface back to IDE/AHCI, or install VirtIO storage drivers before switching.
+                   • Windows expects the same disk controller it was installed with (IDE vs AHCI vs VirtIO). Switch Disk Interface back to IDE/AHCI before booting.
                 3. Black Screen on Boot:
-                   • Switch Display Adapter to "Standard VGA", Graphics Engine to "RGE", and turn 3D Acceleration OFF (VirGL is Linux-only).
+                   • Use Display Adapter = "Standard VGA", Graphics Engine = "RGE", and 3D Acceleration = OFF (VirGL is Linux-only).
                 4. Mouse/Keyboard Not Responding in Windows 7/XP:
                    • Switch USB Controller from XHCI to UHCI in Edit VM.
-                5. Need Exact Error Details?
-                   • Open the VM Toolbar -> Logs (or Settings -> Diagnostic Log) to see live QEMU/RGE output.
+                5. Automatic Crash Diagnosis:
+                   • Tap the "Diagnose last run" chip below and RedBox AI v2 will scan your live Diagnostic Log automatically!
                 """.trimIndent()
             }
 
-            // 8. Speed / FPS / Lag / Optimization
-            containsAny(lower, "fast", "speed", "fps", "lag", "slow", "boost", "turbo", "optim", "performance") -> {
-                val vmHint = if (targetVm != null) "\n\nWant me to inspect '${targetVm.name}' specifically? Ask: \"Analyze my VM\"" else ""
+            // 8. Speed / FPS / Lag / Optimization / Thermal
+            containsAny(lower, "fast", "speed", "fps", "lag", "slow", "boost", "turbo", "optim", "performance", "heat", "hot", "thermal", "battery") -> {
+                val vmHint = if (targetVm != null) "\n\nWant me to auto-tune '${targetVm.name}' in 1 tap? Ask: \"Auto-optimize my VM\"" else ""
                 """
-                Top Ways to Maximize Speed in RedBox v1.4.0:
-                1. Graphics Engine = RGE v2: Uses Dirty-Rect ARM NEON updates so unchanged pixels aren't re-converted. Cap FPS to 30 or 60 Hz in the VM display menu to save thermal headroom.
-                2. USB Controller = XHCI: Eliminates legacy 1,000 Hz USB polling (use UHCI only on Win 98/XP/7).
-                3. Disable HPET = ON: Stops expensive hardware timer emulation traps.
-                4. Disk = VirtIO SCSI + IOThread (or AHCI): Avoid legacy IDE on modern OSes.
-                5. Big-Core Pinning + ADPF = ON: Keeps vCPUs locked to your fastest ARM64 cores.
-                6. CPU & Cache: Use 4–6 cores with MTTCG ON and 512–1024 MB TCG Cache (Haswell or Skylake-Client).
-                7. Sound Card = "None (Max Speed)": Completely skips audio emulation when you don't need sound.$vmHint
+                Top Ways to Maximize Speed & Stay Cool in RedBox v1.5.0:
+                1. RGE v2.2 Adaptive Idle-Throttle: Automatically drops polling to 8 Hz when the desktop is still (saving heat & battery) and wakes instantly on touch or motion, plus auto-paces FPS if your phone gets warm!
+                2. Disk Cache = "Turbo (No-Flush)": 2x–4x faster Windows/Linux installation and boot over Android storage.
+                3. TCG Cache = 256 MB + Safe RAM: Check Settings -> Device Readiness Lab so Android's LMK never kills your VM.
+                4. Custom EDID Resolution = 1280x720 (or 1024x768) + 32 MB VRAM: Sharp picture with much less pixel work than 1080p.
+                5. USB Controller = XHCI (Win 10/11 & Linux) or UHCI (Win 7/XP/98).
+                6. Audio: Intel HDA now runs playback-only (hda-output), VirtIO Sound cuts overhead on Linux, or choose "None (Max Speed)" for maximum CPU headroom.$vmHint
                 """.trimIndent()
             }
 
-            // 9. Controls / Touch / Mouse / Keyboard / Scaling
-            containsAny(lower, "touch", "mouse", "cursor", "trackpad", "right click", "keyboard", "key", "ctrl", "alt", "del", "aspect", "scale", "scaling", "4:3", "16:9", "fullscreen") -> {
+            // 9. Controls / Touch / Mouse / Keyboard / Scaling / Macros
+            containsAny(lower, "touch", "mouse", "cursor", "trackpad", "right click", "keyboard", "key", "ctrl", "alt", "del", "aspect", "scale", "scaling", "4:3", "16:9", "fullscreen", "macro") -> {
                 """
-                Controls, Touch & Display Scaling Guide:
-                • Direct Touch vs Trackpad: Tap the "Touch" button on the VM toolbar to switch live between Direct Touch (tap anywhere with usb-tablet) and Trackpad mode (relative cursor).
-                • Right-Click: Tap anywhere with 2 fingers (or press Volume Up while the VM screen is open; Volume Down = Left Click).
-                • Special PC Keys Bar: Tap "PC Keys" in the VM toolbar for one-tap Ctrl+Alt+Del, Win, Alt+Tab, Alt+F4, Esc, Tab, sticky Ctrl/Alt/Shift, F1–F12, and PrtSc.
-                • Aspect Scaling: Tap "Aspect" in the toolbar to cycle Fill, Fit, 4:3, and 16:9 without restarting your VM.
-                • Custom Toolbar: Tap the gear/customize option in the VM screen to reorder or hide any toolbar button (including CD-ROM swap, Logs, and Screenshots).
+                Controls, Touch, Macros & Display Guide (RedBox v1.5.0):
+                • Direct Touch vs Trackpad: Tap "Touch" on the VM toolbar to switch live between Direct Touch (usb-tablet) and Trackpad mode.
+                • Right-Click: Tap anywhere with 2 fingers (or Volume Up = Right Click, Volume Down = Left Click).
+                • PC Keys Bar + Quick & Custom Macros (v1.5.0!): Open "PC Keys" for Ctrl+Alt+Del, Win+R, Win+E, TaskMgr (Ctrl+Shift+Esc), Copy/Paste, F1–F12, AND tap "+ Macro" to save custom text commands that type into the guest in 1 tap!
+                • Retro Display Filter & Aspect Scaling: Tap Display / Aspect to cycle Fill, Fit, 4:3, 16:9 and toggle CRT Scanlines / Warm Amber / Retro Green.
+                • Upgraded HUD: Shows live FPS Sparkline graph, Device Temperature (°C), Thermal status, and VM Uptime.
                 """.trimIndent()
             }
 
@@ -428,7 +935,7 @@ object RedBoxAiEngine {
             containsAny(lower, "network", "internet", "wifi", "dns", "port", "forward", "ssh", "rdp", "slirp", "hostfwd") -> {
                 """
                 Networking & Port Forwarding Guide:
-                • Internet Access: Enable Network -> Mode: User (NAT). RedBox automatically hooks SLIRP DNS so Android's internet works out of the box!
+                • Internet Access: Enable Network -> Mode: User (NAT). RedBox hooks SLIRP DNS automatically so Android's internet works out of the box!
                 • Best Network Adapter by OS:
                   - Windows 10 / 11: Intel E1000E (or VirtIO Network with drivers)
                   - Windows 7: Intel E1000
@@ -442,75 +949,72 @@ object RedBoxAiEngine {
                 """.trimIndent()
             }
 
-            // 11. Shared Folder / Files / Export / Import / Screenshots
-            containsAny(lower, "shared", "folder", "transfer", "copy file", "export", "import", "json", "screenshot", "cdrom", "cd-rom", "iso") -> {
+            // 11. Shared Folder / Files / Export / Import / Backup / USB
+            containsAny(lower, "shared", "folder", "transfer", "copy file", "export", "import", "json", "backup", "restore", "screenshot", "cdrom", "cd-rom", "iso", "usb drive", "flash drive") -> {
                 """
-                Files, Shared Folder & Config Backup Guide:
+                Files, Virtual USB, Shared Folder & Full Backup Guide (v1.5.0):
                 • Two-Way Shared Folder:
-                  1. Enable "Shared Folder" in your VM settings.
-                  2. Open the Files tab -> RedBox Shared Folder -> tap "Add File from Android" to place files into redbox_shared.
-                  3. Inside your guest PC, files appear on a virtual FAT drive! Any file your VM saves there can be exported back to Android's Downloads/RedBox Shared folder in 1 tap.
-                • Export / Import VM Config (.redbox.json):
-                  - Export from VM Details ("Export VM Config (.json)") — safe to share across devices!
-                  - Import from the VMs tab ("Import" button).
-                • Screenshots & CD-ROM Swap:
-                  Use the running VM toolbar's Screenshot button (saves to Pictures/RedBox Screenshots) and CD-ROM button to swap/eject ISOs.
+                  Enable "Shared Folder" in your VM -> manage files in Files tab -> RedBox Shared Folder (appears as a virtual FAT drive inside your VM).
+                • Virtual USB Flash Drive (new in v1.5.0!):
+                  Attach any .img/.raw/.qcow2 image in Create/Edit VM -> Virtual USB Flash Drive to mount it as a real removable USB stick inside Windows/Linux.
+                • Full RedBox Backup & Restore (.redbox-backup.json):
+                  Open Settings -> App & tools -> "Export Full RedBox Backup" or "Restore Full Backup" to back up all VMs, profile, theme, and toolbar layout in one file (API keys stay private and are never exported).
+                • Single VM Export/Import: Use VM Details -> "Export VM Config (.json)" or Library -> "Import".
                 """.trimIndent()
             }
 
-            // 12. RedBox Info / Version / Donate / Themes / About
-            containsAny(lower, "info", "about", "version", "redbox", "qemu", "donate", "support", "theme", "light mode", "dark mode", "cloud", "api key", "gemini") -> {
+            // 12. RedBox Info / Version / Donate / Themes / About / Readiness
+            containsAny(lower, "info", "about", "version", "redbox", "qemu", "donate", "support", "theme", "light mode", "dark mode", "cloud", "api key", "gemini", "readiness", "device") -> {
                 val deviceLine = if (deviceSummary.isNotBlank()) "\n• Your Device: $deviceSummary" else ""
                 """
                 RedBox PC Emulator — Info & Features:
-                • Version: v1.4.0 (Performance & Control Update)
-                • Engine: Native QEMU 11.1.1 (x86 / x86_64) + RGE v2 Dirty-Rect NEON Graphics
+                • Version: v1.5.0 (Final Major 1.x Milestone — AI v2, Marketplace 2.0 & RGE v2.2!)
+                • Engine: Native QEMU 11.1.1 (x86 / x86_64) + RGE v2.2 Adaptive Idle-Throttle NEON + Thermal Auto-Pacing
+                • New Hardware: Custom EDID Resolution & VRAM, VMware SVGA-II, QXL VGA, VirtIO Sound, Playback-Only HDA, Turbo (No-Flush) Disk Cache, ISO-Only LiveCD Boot, BIOS Boot Menu, VirtIO Balloon, Virtual USB Drive
+                • New Tools: RedBox AI v2 (1-Tap Auto-Optimize, AI VM Builder, Crash Doctor), Marketplace 2.0 (1-Tap Mount, ZIP ISO Extractor, TinyCorePure64, SliTaz, ReactOS), CRT Filter, Custom Macros, FPS Sparkline + Temp HUD, Device Readiness Lab, Full Backup & Restore
                 • Saved VMs on this device: ${savedVMs.size}$deviceLine
-                • Themes: Theme Pack 1 (Default, Winter, Halloween, Autumn, Summer) with full Dark & Light Mode in Settings -> Personal.
-                • Cloud AI Mode: Tap the gear icon at the top right of this chat to optionally connect your own Google Gemini or OpenAI-compatible API key!
-                • Support Development: Open Settings -> Community to send a voluntary tip with PayPal (paypal.me/RimvydopLTU) or join our Discord & YouTube community.
+                • Cloud AI Mode: Tap the sliders icon at the top right to optionally connect your own Google Gemini or OpenAI-compatible API key!
+                • Support Development: Settings -> Community -> PayPal (paypal.me/RimvydopLTU) or Discord & YouTube.
                 """.trimIndent()
             }
 
             // 13. Greetings / general help
             containsAny(lower, "hi", "hello", "hey", "help", "what can you do", "menu", "start") -> {
                 val vmStatus = if (targetVm != null) {
-                    "I can see your VM '${targetVm.name}' (${targetVm.ram}, ${targetVm.cpuCores}, ${targetVm.diskInterface}). Tap \"Analyze my VM\" to get a full optimization audit!"
+                    "I can see your VM '${targetVm.name}' (${targetVm.ram}, ${targetVm.cpuCores}, ${targetVm.diskInterface}). Tap \"Auto-optimize my VM\" for a 1-tap safe upgrade card!"
                 } else {
-                    "You have no VMs yet — ask me how to set up Windows 10, Windows 7, XP, Linux, or FreeDOS!"
+                    "You have no VMs yet — try saying \"Build a Linux VM\" or \"Build a Windows XP VM\" and I'll generate one in 1 tap!"
                 }
                 """
-                Hi! I'm RedBox AI Assistant. $vmStatus
+                Hi! I'm RedBox AI Assistant v2. $vmStatus
 
-                Here's what I can help with offline right now:
-                • Audit & optimize your VM config ("Analyze my VM")
-                • Best presets for Windows 10/11, Win 7, XP, Win 98, Linux & DOS
-                • VirtIO Drivers installation step-by-step
-                • Fix boot errors, BSODs, black screens & lag
-                • Direct Touch, PC Keys Bar, Aspect Scaling & Port Forwarding
-                • Shared Folder, Config Export/Import & RedBox v1.4.0 info
+                What I can do offline right now:
+                • 1-Tap Auto-Optimize your VM ("Auto-optimize my VM")
+                • AI VM Builder ("Build a Windows XP VM" / "Build a Linux VM" / "Build a Windows 10 VM")
+                • Crash & Log Doctor ("Diagnose last run")
+                • VirtIO Drivers, Best OS Settings, BSOD/lag fixes & RedBox v1.5.0 guides
 
-                Want general open-ended AI chat? Tap the settings icon in the top bar to connect your own Gemini or OpenAI-compatible API key.
+                Want general open-ended AI chat? Tap the sliders icon in the top bar to connect your own Gemini or OpenAI-compatible API key.
                 """.trimIndent()
             }
 
             // 14. Default smart fallback
             else -> {
                 val vmTip = if (targetVm != null) {
-                    "\n\nQuick tip for '${targetVm.name}': ask \"Analyze my VM\" for a personalized hardware & performance audit."
+                    "\n\nQuick tip for '${targetVm.name}': ask \"Auto-optimize my VM\" for a personalized 1-tap upgrade card."
                 } else ""
                 """
-                I'm running in Built-in Offline RedBox AI mode, specialized in RedBox PC Emulator & QEMU VMs.
+                I'm running in Built-in Offline RedBox AI v2 mode, specialized in RedBox PC Emulator & QEMU VMs.
 
-                Try asking about:
-                • "Analyze my VM" — audit your saved VM settings & score
-                • "Best Windows 10 / 7 / XP / Linux settings"
+                Try asking:
+                • "Auto-optimize my VM" — audit & apply safe 1-tap fixes
+                • "Build a Windows XP VM" or "Build a Linux VM" — create a tuned VM in 1 tap
+                • "Diagnose last run" — scan your Diagnostic Log for errors
                 • "How to install VirtIO drivers"
-                • "Fix slow VM / BSOD / black screen"
-                • "How to use Direct Touch, PC Keys, or Port Forwarding"
-                • "RedBox info & Shared Folder guide"
+                • "Best Windows 10 / 7 / XP / Linux settings"
+                • "RedBox info" — see everything new in v1.5.0
 
-                For general open-ended questions beyond RedBox & VMs, tap the gear icon above to plug in a free Google Gemini or OpenAI-compatible API key!$vmTip
+                For general open-ended questions beyond RedBox & VMs, tap the sliders icon above to connect a Google Gemini or OpenAI-compatible API key!$vmTip
                 """.trimIndent()
             }
         }
@@ -663,7 +1167,11 @@ object RedBoxAiEngine {
 fun RedBoxAiAssistantScreen(
     savedVMs: List<VMModel>,
     focusedVM: VMModel? = null,
+    focusedVmIndex: Int = -1,
     autoAuditFocusedVm: Boolean = false,
+    supportLogReport: String = "",
+    onApplyVmFix: (Int, VMModel) -> Unit = { _, _ -> },
+    onCreateVmFromAi: (VMModel) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -679,46 +1187,69 @@ fun RedBoxAiAssistantScreen(
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
     var nextId by remember { mutableLongStateOf(2L) }
+    val appliedFixMessageIds = remember { mutableStateListOf<Long>() }
+    val createdBlueprintMessageIds = remember { mutableStateListOf<Long>() }
 
-    val initialGreeting = remember(focusedVM, savedVMs.size) {
-        if (focusedVM != null && autoAuditFocusedVm) {
-            RedBoxAiEngine.auditVm(focusedVM)
-        } else if (focusedVM != null) {
-            "Hi! I'm RedBox AI Assistant, focused on your VM \"${focusedVM.name}\".\n\nAsk me to audit this VM's speed, fix boot/driver issues, set up VirtIO, or explain any RedBox v1.4.0 feature!"
+    val resolvedFocusIndex = remember(focusedVmIndex, focusedVM, savedVMs) {
+        when {
+            focusedVmIndex in savedVMs.indices -> focusedVmIndex
+            focusedVM != null -> savedVMs.indexOfFirst { it.name == focusedVM.name }
+            else -> -1
+        }
+    }
+    val liveFocusedVm = if (resolvedFocusIndex in savedVMs.indices) savedVMs[resolvedFocusIndex] else focusedVM
+
+    val initialMessage = remember(liveFocusedVm?.name, savedVMs.size, autoAuditFocusedVm) {
+        if (liveFocusedVm != null && autoAuditFocusedVm) {
+            val proposal = if (resolvedFocusIndex >= 0) {
+                RedBoxAiEngine.buildOptimizationProposal(liveFocusedVm, resolvedFocusIndex)
+            } else null
+            RedBoxChatMessage(
+                id = 1L,
+                isUser = false,
+                text = RedBoxAiEngine.auditVm(liveFocusedVm),
+                sourceLabel = if (proposal != null) "RedBox AI v2 • Auto-Optimizer" else "RedBox AI v2 • VM Audit",
+                fixProposal = proposal
+            )
+        } else if (liveFocusedVm != null) {
+            RedBoxChatMessage(
+                id = 1L,
+                isUser = false,
+                text = "Hi! I'm RedBox AI Assistant v2, focused on your VM \"${liveFocusedVm.name}\".\n\nTap \"Auto-optimize ${liveFocusedVm.name}\" for a 1-tap tuning card, \"Diagnose last run\" to scan your diagnostic logs, or ask me to build a brand-new VM!",
+                sourceLabel = "RedBox AI v2"
+            )
         } else {
             val vmLine = if (savedVMs.isNotEmpty()) {
                 "I can see ${savedVMs.size} saved VM${if (savedVMs.size == 1) "" else "s"} in your library."
             } else {
                 "Ready to help you build your first virtual PC!"
             }
-            "Hi! I'm RedBox AI Assistant.\n$vmLine\n\nAsk me to audit your VM, tune Windows/Linux speed, install VirtIO drivers, fix BSODs, or explore RedBox features. Works 100% offline — or connect Gemini / OpenAI in the top-right settings."
+            RedBoxChatMessage(
+                id = 1L,
+                isUser = false,
+                text = "Hi! I'm RedBox AI Assistant v2.\n$vmLine\n\nI can auto-optimize your VMs in 1 tap, generate ready-to-add VM blueprints (\"Build a Linux VM\"), and diagnose crashes from your logs — 100% offline or with your own Gemini / OpenAI key!",
+                sourceLabel = "RedBox AI v2"
+            )
         }
     }
 
     val messages = remember {
-        mutableStateListOf(
-            RedBoxChatMessage(
-                id = 1L,
-                isUser = false,
-                text = initialGreeting,
-                sourceLabel = if (focusedVM != null && autoAuditFocusedVm) "RedBox AI • VM Audit" else "RedBox AI"
-            )
-        )
+        mutableStateListOf(initialMessage)
     }
 
-    val quickPrompts = remember(focusedVM, savedVMs.size) {
+    val quickPrompts = remember(liveFocusedVm?.name, savedVMs.size) {
         buildList {
-            if (focusedVM != null) {
-                add("Analyze ${focusedVM.name}")
+            if (liveFocusedVm != null) {
+                add("Auto-optimize ${liveFocusedVm.name}")
             } else if (savedVMs.isNotEmpty()) {
-                add("Analyze my VM")
+                add("Auto-optimize my VM")
             }
+            add("Diagnose last run")
+            add("Build a Linux VM")
+            add("Build a Windows XP VM")
             add("Install VirtIO drivers")
             add("Best Windows 10 settings")
             add("Fix slow VM / lag")
-            add("Best Linux setup")
-            add("Port forwarding guide")
-            add("Direct Touch & PC Keys")
             add("RedBox info")
         }
     }
@@ -749,21 +1280,30 @@ fun RedBoxAiAssistantScreen(
         val activeSettings = settings
 
         scope.launch {
-            val (replyText, label) = if (activeSettings.provider == RedBoxAiProvider.OFFLINE) {
-                delay(180L)
-                val offline = RedBoxAiEngine.generateOfflineReply(
+            val richReply = if (activeSettings.provider == RedBoxAiProvider.OFFLINE) {
+                delay(160L)
+                RedBoxAiEngine.generateOfflineRichReply(
                     prompt = clean,
                     savedVMs = savedVMs,
-                    focusedVM = focusedVM,
-                    deviceSummary = deviceSummary
+                    focusedVM = liveFocusedVm,
+                    focusedVmIndex = resolvedFocusIndex,
+                    deviceSummary = deviceSummary,
+                    supportLogReport = supportLogReport
                 )
-                offline to "RedBox AI • Offline"
             } else {
                 withContext(Dispatchers.IO) {
+                    val localHelper = RedBoxAiEngine.generateOfflineRichReply(
+                        prompt = clean,
+                        savedVMs = savedVMs,
+                        focusedVM = liveFocusedVm,
+                        focusedVmIndex = resolvedFocusIndex,
+                        deviceSummary = deviceSummary,
+                        supportLogReport = supportLogReport
+                    )
                     try {
                         val systemPrompt = RedBoxAiEngine.buildSystemContext(
                             savedVMs = savedVMs,
-                            focusedVM = focusedVM,
+                            focusedVM = liveFocusedVm,
                             deviceSummary = deviceSummary
                         )
                         val cloud = RedBoxAiEngine.queryCloudAi(
@@ -771,15 +1311,17 @@ fun RedBoxAiAssistantScreen(
                             history = historySnapshot,
                             systemPrompt = systemPrompt
                         )
-                        cloud to "RedBox AI • ${activeSettings.provider.badge}"
-                    } catch (error: Exception) {
-                        val fallback = RedBoxAiEngine.generateOfflineReply(
-                            prompt = clean,
-                            savedVMs = savedVMs,
-                            focusedVM = focusedVM,
-                            deviceSummary = deviceSummary
+                        RedBoxAiRichReply(
+                            text = cloud,
+                            sourceLabel = "RedBox AI v2 • ${activeSettings.provider.badge}",
+                            fixProposal = localHelper.fixProposal,
+                            vmBlueprint = localHelper.vmBlueprint
                         )
-                        "(${activeSettings.provider.displayName} unavailable: ${error.message ?: "check API key / internet"} — showing Built-in Offline AI answer)\n\n$fallback" to "RedBox AI • Offline Fallback"
+                    } catch (error: Exception) {
+                        localHelper.copy(
+                            text = "(${activeSettings.provider.displayName} unavailable: ${error.message ?: "check API key / internet"} — showing Built-in Offline AI v2 answer)\n\n${localHelper.text}",
+                            sourceLabel = "RedBox AI v2 • Offline Fallback"
+                        )
                     }
                 }
             }
@@ -788,8 +1330,10 @@ fun RedBoxAiAssistantScreen(
                 RedBoxChatMessage(
                     id = nextId++,
                     isUser = false,
-                    text = replyText,
-                    sourceLabel = label
+                    text = richReply.text,
+                    sourceLabel = richReply.sourceLabel,
+                    fixProposal = richReply.fixProposal,
+                    vmBlueprint = richReply.vmBlueprint
                 )
             )
             isThinking = false
@@ -838,7 +1382,7 @@ fun RedBoxAiAssistantScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "RedBox AI Assistant",
+                                text = "RedBox AI Assistant v2",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RedBoxTextPrimary,
@@ -888,8 +1432,8 @@ fun RedBoxAiAssistantScreen(
                                 RedBoxChatMessage(
                                     id = nextId++,
                                     isUser = false,
-                                    text = "Chat cleared! Ask me anything about your VMs, VirtIO drivers, or RedBox v1.4.0.",
-                                    sourceLabel = "RedBox AI"
+                                    text = "Chat cleared! Ask me to auto-optimize a VM, build a new PC, or diagnose your last run.",
+                                    sourceLabel = "RedBox AI v2"
                                 )
                             )
                         }
@@ -912,7 +1456,7 @@ fun RedBoxAiAssistantScreen(
                 .imePadding()
         ) {
             // Focused VM context bar
-            if (focusedVM != null) {
+            if (liveFocusedVm != null) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -936,7 +1480,7 @@ fun RedBoxAiAssistantScreen(
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "VM Context: ${focusedVM.name}",
+                                text = "VM Context: ${liveFocusedVm.name}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RedBoxTextPrimary,
@@ -944,7 +1488,7 @@ fun RedBoxAiAssistantScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${focusedVM.architecture} • ${focusedVM.ram} • ${focusedVM.cpuModel} • ${focusedVM.diskInterface}",
+                                text = "${liveFocusedVm.architecture} • ${liveFocusedVm.ram} • ${liveFocusedVm.cpuModel} • ${liveFocusedVm.diskInterface} • ${liveFocusedVm.displayResolution}",
                                 fontSize = 10.sp,
                                 color = RedBoxTextSecondary,
                                 maxLines = 1,
@@ -952,10 +1496,10 @@ fun RedBoxAiAssistantScreen(
                             )
                         }
                         TextButton(
-                            onClick = { sendMessage("Analyze ${focusedVM.name}") },
+                            onClick = { sendMessage("Auto-optimize ${liveFocusedVm.name}") },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("Audit", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RedBoxCrimson)
+                            Text("Optimize", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RedBoxCrimson)
                         }
                     }
                 }
@@ -973,10 +1517,30 @@ fun RedBoxAiAssistantScreen(
                 items(messages, key = { it.id }) { msg ->
                     ChatMessageBubble(
                         message = msg,
+                        fixAlreadyApplied = msg.id in appliedFixMessageIds,
+                        blueprintAlreadyCreated = msg.id in createdBlueprintMessageIds,
                         onCopy = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             clipboard.setPrimaryClip(ClipData.newPlainText("RedBox AI", msg.text))
                             Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                        },
+                        onApplyFix = { proposal ->
+                            onApplyVmFix(proposal.targetVmIndex, proposal.optimizedVm)
+                            if (msg.id !in appliedFixMessageIds) appliedFixMessageIds.add(msg.id)
+                            Toast.makeText(
+                                context,
+                                "Applied ${proposal.changes.size} optimizations to ${proposal.optimizedVm.name}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onCreateBlueprint = { blueprint ->
+                            onCreateVmFromAi(blueprint.vm)
+                            if (msg.id !in createdBlueprintMessageIds) createdBlueprintMessageIds.add(msg.id)
+                            Toast.makeText(
+                                context,
+                                "Created \"${blueprint.vm.name}\" in your Library!",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     )
                 }
@@ -1086,14 +1650,18 @@ fun RedBoxAiAssistantScreen(
 @Composable
 private fun ChatMessageBubble(
     message: RedBoxChatMessage,
-    onCopy: () -> Unit
+    fixAlreadyApplied: Boolean = false,
+    blueprintAlreadyCreated: Boolean = false,
+    onCopy: () -> Unit,
+    onApplyFix: (RedBoxAiVmFixProposal) -> Unit = {},
+    onCreateBlueprint: (RedBoxAiVmBlueprint) -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 340.dp),
+            modifier = Modifier.widthIn(max = 350.dp),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -1134,6 +1702,138 @@ private fun ChatMessageBubble(
                     lineHeight = 19.sp,
                     color = if (message.isUser) Color.White else RedBoxTextPrimary
                 )
+
+                // Interactive 1-Tap Auto-Optimize Diff Card
+                if (message.fixProposal != null) {
+                    val proposal = message.fixProposal
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = RedBoxSurfaceElevated,
+                        border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = RedBoxCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "1-Tap Safe Fixes (${proposal.changes.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RedBoxTextPrimary
+                                )
+                            }
+                            proposal.changes.forEach { change ->
+                                Text(
+                                    text = "• $change",
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { onApplyFix(proposal) },
+                                enabled = !fixAlreadyApplied,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (fixAlreadyApplied) Color(0xFF22C55E) else RedBoxCyan,
+                                    disabledContainerColor = Color(0xFF22C55E).copy(alpha = 0.25f),
+                                    contentColor = Color.Black,
+                                    disabledContentColor = Color(0xFF22C55E)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = if (fixAlreadyApplied) Icons.Default.CheckCircle else Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (fixAlreadyApplied) "Applied to ${proposal.optimizedVm.name}" else "Apply Recommended Fixes",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Interactive AI VM Builder Blueprint Card
+                if (message.vmBlueprint != null) {
+                    val blueprint = message.vmBlueprint
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = RedBoxSurfaceElevated,
+                        border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Computer,
+                                    contentDescription = null,
+                                    tint = RedBoxCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = blueprint.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RedBoxTextPrimary
+                                )
+                            }
+                            Text(
+                                text = blueprint.summary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = RedBoxTextSecondary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { onCreateBlueprint(blueprint) },
+                                enabled = !blueprintAlreadyCreated,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RedBoxCrimson,
+                                    disabledContainerColor = Color(0xFF22C55E).copy(alpha = 0.25f),
+                                    contentColor = Color.White,
+                                    disabledContentColor = Color(0xFF22C55E)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = if (blueprintAlreadyCreated) Icons.Default.CheckCircle else Icons.Default.AddCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (blueprintAlreadyCreated) "Added to Library" else "Create This VM",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(4.dp))
 

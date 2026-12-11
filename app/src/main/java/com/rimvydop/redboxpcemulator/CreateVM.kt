@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,13 +102,22 @@ fun CreateVMScreen(
     var performancePreset by remember { mutableStateOf("Balanced") }
     var cpuModel by remember { mutableStateOf("Default") }
     var cpuFlags by remember { mutableStateOf("") }
-    var tcgCache by remember { mutableStateOf("512 MB") }
+    var tcgCache by remember { mutableStateOf("256 MB") }
     var multiThreadedTcg by remember { mutableStateOf(true) }
     var machineType by remember { mutableStateOf("pc") }
     var diskInterface by remember { mutableStateOf("AHCI") }
     var displayAdapter by remember { mutableStateOf("Standard VGA") }
     var threeDAcceleration by remember { mutableStateOf(false) }
     var graphicsEngine by remember { mutableStateOf("RGE") }
+
+    // v1.5.0 Hardware & Optimization options
+    var displayResolution by remember { mutableStateOf("Auto") }
+    var vramMb by remember { mutableStateOf(32) }
+    var diskCacheMode by remember { mutableStateOf("Writeback") }
+    var bootMenu by remember { mutableStateOf(false) }
+    var virtioBalloon by remember { mutableStateOf(false) }
+    var usbDriveImage by remember { mutableStateOf("") }
+    var usbDriveImageName by remember { mutableStateOf("") }
 
     // RedBox blank disk creator.
     var showCreateDiskDialog by remember { mutableStateOf(false) }
@@ -129,11 +139,11 @@ fun CreateVMScreen(
     var firmwareMode by remember { mutableStateOf("Legacy BIOS") }
     var highPriority by remember { mutableStateOf(true) }
 
-    // v1.4.0 Performance & Control options
+    // v1.4.2 Performance & Control options (safe crash-free defaults)
     var usbController by remember { mutableStateOf("XHCI") }
     var pointerMode by remember { mutableStateOf("Tablet") }
-    var disableHpet by remember { mutableStateOf(true) }
-    var virtioIoThread by remember { mutableStateOf(true) }
+    var disableHpet by remember { mutableStateOf(false) }
+    var virtioIoThread by remember { mutableStateOf(false) }
     var bigCorePinning by remember { mutableStateOf(true) }
     var portForwards by remember { mutableStateOf("") }
     var selectedPresetId by remember { mutableStateOf<String?>(null) }
@@ -409,6 +419,41 @@ fun CreateVMScreen(
         }
     }
 
+    val usbDrivePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            usbDriveImage = uri.toString()
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+            }
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0) {
+                        usbDriveImageName = cursor.getString(nameIndex) ?: ""
+                    }
+                }
+            }
+        }
+    }
+
     val red = RedBoxCrimson
     val background = RedBoxBackground
     val surface = RedBoxSurface
@@ -465,39 +510,40 @@ fun CreateVMScreen(
                                     }
                                     "Balanced" -> {
                                         cpuModel = "Default"
-                                        tcgCache = "512 MB"
+                                        tcgCache = "256 MB"
                                         multiThreadedTcg = true
                                         machineType = "pc"
                                         usbController = "XHCI"
-                                        disableHpet = true
+                                        disableHpet = false
                                     }
                                     "Performance" -> {
                                         cpuModel = "Haswell"
-                                        cpuCores = "6 cores"
-                                        tcgCache = "1024 MB"
+                                        cpuCores = "4 cores"
+                                        tcgCache = "256 MB"
                                         multiThreadedTcg = true
                                         highPriority = true
                                         machineType = "pc"
                                         diskInterface = "AHCI"
                                         displayAdapter = "Standard VGA"
                                         usbController = "XHCI"
-                                        disableHpet = true
+                                        disableHpet = false
+                                        virtioIoThread = false
                                         bigCorePinning = true
                                     }
                                     "Turbo" -> {
                                         cpuModel = "Haswell"
-                                        cpuCores = "6 cores"
-                                        tcgCache = "1024 MB"
+                                        cpuCores = "4 cores"
+                                        tcgCache = "256 MB"
                                         multiThreadedTcg = true
                                         highPriority = true
                                         machineType = "q35"
-                                        diskInterface = "VirtIO SCSI"
+                                        diskInterface = "AHCI"
                                         displayAdapter = "Standard VGA"
                                         graphicsEngine = "RGE"
                                         usbController = "XHCI"
                                         pointerMode = "Tablet"
-                                        disableHpet = true
-                                        virtioIoThread = true
+                                        disableHpet = false
+                                        virtioIoThread = false
                                         bigCorePinning = true
                                     }
                                 }
@@ -903,7 +949,14 @@ fun CreateVMScreen(
                                         disableHpet = disableHpet,
                                         virtioIoThread = virtioIoThread,
                                         bigCorePinning = bigCorePinning,
-                                        portForwards = portForwards.trim()
+                                        portForwards = portForwards.trim(),
+                                        displayResolution = displayResolution,
+                                        vramMb = vramMb,
+                                        diskCacheMode = diskCacheMode,
+                                        bootMenu = bootMenu,
+                                        virtioBalloon = virtioBalloon,
+                                        usbDriveImage = usbDriveImage,
+                                        usbDriveImageName = usbDriveImageName
                                     )
                                     onVMCreated(newVM)
                                 },
@@ -1351,6 +1404,41 @@ fun CreateVMScreen(
                         }
                     )
 
+                    FileSection(
+                        title = "Virtual USB Flash Drive (v1.5)",
+                        description = "Optional removable USB thumb drive (.img/.raw/.qcow2) attached over USB.",
+                        fileName = usbDriveImageName,
+                        selected = usbDriveImage.isNotEmpty(),
+                        buttonText = if (usbDriveImage.isEmpty()) "Select USB Drive Image" else "Change USB Drive",
+                        surfaceColor = surface,
+                        accent = red,
+                        onSelect = {
+                            usbDrivePicker.launch(
+                                arrayOf("application/octet-stream", "application/x-qcow2", "*/*")
+                            )
+                        }
+                    )
+
+                    SectionCard(
+                        title = "Disk Cache Mode (v1.5)",
+                        subtitle = if (diskCacheMode == "Turbo (No-Flush)")
+                            "2x–4x faster Windows/Linux setup & boot by skipping host fsync."
+                        else
+                            "Writeback (balanced safety & speed).",
+                        surfaceColor = surface
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("Writeback", "Turbo (No-Flush)").forEach { mode ->
+                                FilterChip(
+                                    selected = diskCacheMode == mode,
+                                    onClick = { diskCacheMode = mode },
+                                    label = { Text(mode, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
                     SectionCard(
                         title = "Shared Folder",
                         subtitle = "Import Android files into a Windows-readable QEMU VVFAT drive.",
@@ -1408,6 +1496,8 @@ fun CreateVMScreen(
                         subtitle = when (displayAdapter) {
                             "Bochs Display" -> "Modern software framebuffer."
                             "VirtIO VGA" -> "Paravirtualized graphics; guest support may be required."
+                            "VMware SVGA-II" -> "Fast SVGA-II adapter with broad Linux/Windows driver support."
+                            "QXL VGA" -> "SPICE QXL high-res paravirtualized display adapter."
                             "Cirrus VGA" -> "Legacy adapter for older operating systems."
                             else -> "Standard VGA for broad compatibility."
                         },
@@ -1424,13 +1514,46 @@ fun CreateVMScreen(
                             expanded = displayAdapterMenu,
                             onDismissRequest = { displayAdapterMenu = false }
                         ) {
-                            listOf("Standard VGA", "Bochs Display", "VirtIO VGA", "Cirrus VGA").forEach { option ->
+                            listOf("Standard VGA", "Bochs Display", "VirtIO VGA", "VMware SVGA-II", "QXL VGA", "Cirrus VGA").forEach { option ->
                                 DropdownMenuItem(
                                     text = { Text(option) },
                                     onClick = {
                                         displayAdapter = option
                                         displayAdapterMenu = false
                                     }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("EDID Display Resolution (v1.5)", color = secondaryText, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        listOf(
+                            listOf("Auto", "800x600", "1024x768"),
+                            listOf("1280x720", "1366x768", "1920x1080")
+                        ).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                row.forEach { res ->
+                                    FilterChip(
+                                        selected = displayResolution == res,
+                                        onClick = { displayResolution = res },
+                                        label = { Text(res, fontSize = 10.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text("Video RAM (VRAM)", color = secondaryText, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(16, 32, 64).forEach { mb ->
+                                FilterChip(
+                                    selected = vramMb == mb,
+                                    onClick = { vramMb = mb },
+                                    label = { Text("$mb MB", fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -1594,10 +1717,10 @@ fun CreateVMScreen(
 
                     SectionCard(
                         title = "Sound Card",
-                        subtitle = "Choose emulated audio hardware, or None for maximum CPU speed.",
+                        subtitle = "Intel HDA runs playback-only in v1.5; VirtIO Sound offers ultra-low overhead on Linux/VirtIO.",
                         surfaceColor = surface
                     ) {
-                        listOf("Intel HDA", "AC97", "Sound Blaster 16", "None (Max Speed)").forEach { option ->
+                        listOf("Intel HDA", "VirtIO Sound", "AC97", "Sound Blaster 16", "None (Max Speed)").forEach { option ->
                             FilterChip(
                                 selected = soundCard == option,
                                 onClick = { soundCard = option },
@@ -1662,8 +1785,8 @@ fun CreateVMScreen(
                     }
 
                     SectionCard(
-                        title = "v1.4.0 Turbo Optimizations & Input",
-                        subtitle = "Event-driven XHCI USB, Direct Touch tablet, HPET off & Big-Core pinning.",
+                        title = "v1.5.0 Turbo Optimizations & Input",
+                        subtitle = "Event-driven XHCI USB, Direct Touch tablet, BIOS Boot Menu & VirtIO Balloon.",
                         surfaceColor = surface
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1689,7 +1812,15 @@ fun CreateVMScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Disable HPET (Faster Windows TCG)", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text("BIOS Boot Menu (Press Esc at Boot)", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = bootMenu, onCheckedChange = { bootMenu = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("VirtIO Memory Balloon (Linux/VirtIO)", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = virtioBalloon, onCheckedChange = { virtioBalloon = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Disable HPET (Best for Linux)", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                             Switch(checked = disableHpet, onCheckedChange = { disableHpet = it })
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1697,7 +1828,7 @@ fun CreateVMScreen(
                             Switch(checked = virtioIoThread, onCheckedChange = { virtioIoThread = it })
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Big-Core Pinning + ADPF Boost", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text("Performance Tuning + ADPF Boost", color = RedBoxTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                             Switch(checked = bigCorePinning, onCheckedChange = { bigCorePinning = it })
                         }
                     }
@@ -1955,6 +2086,19 @@ private fun BoxedFileIcon(accent: Color) {
     }
 }
 
+/**
+ * Consistent theme-safe tint for monochrome OS logo assets:
+ * - Windows: vibrant Windows Blue (#00A4EF) in both Dark & Light modes
+ * - Linux: crisp White in Dark Mode (and deep charcoal in Light Mode for contrast)
+ * - Android: keeps its native green artwork
+ */
+@Composable
+fun redBoxOsLogoColorFilter(drawableId: Int): ColorFilter? = when (drawableId) {
+    R.drawable.redbox_windows_logo -> ColorFilter.tint(Color(0xFF00A4EF))
+    R.drawable.redbox_linux_logo -> ColorFilter.tint(if (RedBoxIsDark) Color.White else Color(0xFF1F242D))
+    else -> null
+}
+
 @Composable
 private fun RedBoxOsTile(
     name: String,
@@ -1978,11 +2122,13 @@ private fun RedBoxOsTile(
                 "Windows" -> Image(
                     painter = painterResource(id = R.drawable.redbox_windows_logo),
                     contentDescription = "Windows logo",
+                    colorFilter = redBoxOsLogoColorFilter(R.drawable.redbox_windows_logo),
                     modifier = Modifier.size(30.dp)
                 )
                 "Linux" -> Image(
                     painter = painterResource(id = R.drawable.redbox_linux_logo),
                     contentDescription = "Linux logo",
+                    colorFilter = redBoxOsLogoColorFilter(R.drawable.redbox_linux_logo),
                     modifier = Modifier.size(30.dp)
                 )
                 "Android" -> Image(

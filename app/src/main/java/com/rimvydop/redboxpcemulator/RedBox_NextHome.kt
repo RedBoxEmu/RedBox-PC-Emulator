@@ -50,6 +50,8 @@ fun RedBoxNextHome(
     createdVM: VMModel?,
     isRunning: Boolean,
     qemuStatus: String,
+    readinessReport: DeviceReadinessReport? = null,
+    onOpenReadinessLab: () -> Unit = {},
     onCreateVM: () -> Unit,
     onVMClick: () -> Unit,
     onVmsClick: () -> Unit,
@@ -127,7 +129,7 @@ fun RedBoxNextHome(
                         border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
                     ) {
                         Text(
-                            text = "v1.4.0",
+                            text = "v1.5.0",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -137,7 +139,7 @@ fun RedBoxNextHome(
                     }
                 }
                 Text(
-                    text = "QEMU 11.1.1 • RGE v2 TURBO ENGINE",
+                    text = "QEMU 11.1.1 • RGE v2.2 TURBO ENGINE",
                     fontSize = 9.sp,
                     color = RedBoxTextSecondary,
                     letterSpacing = 1.2.sp,
@@ -257,6 +259,7 @@ fun RedBoxNextHome(
                                 Image(
                                     painter = painterResource(id = osDrawableId),
                                     contentDescription = "OS Logo",
+                                    colorFilter = redBoxOsLogoColorFilter(osDrawableId),
                                     modifier = Modifier.size(26.dp),
                                     contentScale = ContentScale.Fit
                                 )
@@ -429,6 +432,86 @@ fun RedBoxNextHome(
                 icon = Icons.Filled.Tune,
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        // v1.5.0 Device Readiness Lab Summary Strip
+        if (readinessReport != null) {
+            Spacer(Modifier.height(14.dp))
+            val readinessColor = when (readinessReport.rating) {
+                "Flagship Ready" -> Color(0xFF00C875)
+                "Great" -> RedBoxCyan
+                "Balanced" -> RedBoxAmber
+                else -> RedBoxCrimson
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenReadinessLab),
+                shape = RoundedCornerShape(18.dp),
+                color = RedBoxSurface,
+                border = BorderStroke(1.dp, readinessColor.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(readinessColor.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Memory,
+                            contentDescription = null,
+                            tint = readinessColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "DEVICE READINESS",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.2.sp,
+                                color = RedBoxTextSecondary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = readinessColor.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = readinessReport.rating.uppercase(),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = readinessColor
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        val tempBit = if (readinessReport.batteryTempC > 0f) {
+                            String.format(java.util.Locale.US, " • %.1f°C", readinessReport.batteryTempC)
+                        } else ""
+                        Text(
+                            text = "Safe max: ${readinessReport.recommendedMaxRamMb} MB RAM • ${readinessReport.recommendedMaxCores}C$tempBit",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RedBoxTextPrimary
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ArrowForward,
+                        contentDescription = "Open Readiness Lab",
+                        tint = readinessColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(26.dp))

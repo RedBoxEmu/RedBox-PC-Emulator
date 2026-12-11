@@ -59,6 +59,15 @@ object QemuIpc {
     const val KEY_BIG_CORE_PINNING = "big_core_pinning"
     const val KEY_PORT_FORWARDS = "port_forwards"
 
+    // v1.5.0 Hardware & Deep Optimization options
+    const val KEY_DISPLAY_RESOLUTION = "display_resolution"
+    const val KEY_VRAM_MB = "vram_mb"
+    const val KEY_DISK_CACHE_MODE = "disk_cache_mode"
+    const val KEY_BOOT_MENU = "boot_menu"
+    const val KEY_VIRTIO_BALLOON = "virtio_balloon"
+    const val KEY_USB_DRIVE_URI = "usb_drive_uri"
+    const val KEY_USB_DRIVE_NAME = "usb_drive_name"
+
     // File descriptors transferred through Binder.
     const val KEY_DISK_FD = "disk_fd"
     const val KEY_ISO_FD = "iso_fd"
@@ -89,11 +98,13 @@ object QemuIpc {
     const val KEY_KEYBOARD_KEY_CODE = "keyboard_key_code"
     const val KEY_KEYBOARD_KEY_DOWN = "keyboard_key_down"
 
-    // RGE v2 Telemetry & FPS control
+    // RGE v2.2 Telemetry, Thermal & FPS control
     const val KEY_RGE_TARGET_FPS = "rge_target_fps"
     const val KEY_RGE_LIVE_FPS = "rge_live_fps"
     const val KEY_RGE_GUEST_WIDTH = "rge_guest_width"
     const val KEY_RGE_GUEST_HEIGHT = "rge_guest_height"
+    const val KEY_BATTERY_TEMP_TENTHS = "battery_temp_tenths"
+    const val KEY_THERMAL_STATUS = "thermal_status"
 
     // Status/error information
     const val KEY_STATUS = "status"

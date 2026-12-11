@@ -1,8 +1,12 @@
 package com.rimvydop.redboxpcemulator
 
+import android.app.ActivityManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -11,7 +15,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
-import android.os.PerformanceHintManager
+import android.os.PowerManager
 import android.util.Log
 import android.view.Surface
 import android.graphics.PixelFormat
@@ -51,6 +55,9 @@ class QemuService : Service() {
 
     @Volatile
     private var currentGraphicsEngine: String = "RGE"
+
+    @Volatile
+    private var userRequestedRgeFps: Int = 0
 
     // Last Surface received from the UI process (main-thread only).
     private var lastSurface: Surface? = null
@@ -105,6 +112,16 @@ class QemuService : Service() {
         virtioIoThread: Boolean,
         bigCorePinning: Boolean,
         portForwards: String
+    )
+
+    private external fun nativeConfigureV15Hardware(
+        displayResolution: String,
+        vramMb: Int,
+        diskCacheMode: String,
+        bootMenu: Boolean,
+        virtioBalloon: Boolean,
+        usbDriveUri: String,
+        usbDriveName: String
     )
 
     // Part 2M.3: mouse input must execute inside the isolated :qemu process.
@@ -376,13 +393,54 @@ class QemuService : Service() {
                                 val pointerMode =
                                     data.getString(QemuIpc.KEY_POINTER_MODE, "Tablet") ?: "Tablet"
                                 val disableHpet =
-                                    data.getBoolean(QemuIpc.KEY_DISABLE_HPET, true)
+                                    data.getBoolean(QemuIpc.KEY_DISABLE_HPET, false)
                                 val virtioIoThread =
-                                    data.getBoolean(QemuIpc.KEY_VIRTIO_IOTHREAD, true)
+                                    data.getBoolean(QemuIpc.KEY_VIRTIO_IOTHREAD, false)
                                 val bigCorePinning =
                                     data.getBoolean(QemuIpc.KEY_BIG_CORE_PINNING, true)
                                 val portForwards =
                                     data.getString(QemuIpc.KEY_PORT_FORWARDS, "") ?: ""
+
+                                val displayResolution =
+                                    data.getString(QemuIpc.KEY_DISPLAY_RESOLUTION, "Auto") ?: "Auto"
+                                val vramMb =
+                                    data.getInt(QemuIpc.KEY_VRAM_MB, 32)
+                                val diskCacheMode =
+                                    data.getString(QemuIpc.KEY_DISK_CACHE_MODE, "Writeback") ?: "Writeback"
+                                val bootMenu =
+                                    data.getBoolean(QemuIpc.KEY_BOOT_MENU, false)
+                                val virtioBalloon =
+                                    data.getBoolean(QemuIpc.KEY_VIRTIO_BALLOON, false)
+                                val usbDriveUri =
+                                    data.getString(QemuIpc.KEY_USB_DRIVE_URI, "") ?: ""
+                                val usbDriveName =
+                                    data.getString(QemuIpc.KEY_USB_DRIVE_NAME, "") ?: ""
+
+                                // v1.4.2 Host Memory Safety Guard: prevents ZRAM swap lag and Android lmkd SIGKILL
+                                val memInfo = ActivityManager.MemoryInfo()
+                                val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                                activityManager?.getMemoryInfo(memInfo)
+                                val hostTotalMb = (memInfo.totalMem / (1024L * 1024L)).toInt()
+                                val hostAvailMb = (memInfo.availMem / (1024L * 1024L)).toInt()
+                                val budget = RedBoxMemoryGuard.computeSafeBudget(
+                                    requestedRamMb = ramMb,
+                                    requestedTcgCacheMb = tcgCacheMb,
+                                    hostTotalRamMb = hostTotalMb,
+                                    hostAvailRamMb = hostAvailMb
+                                )
+                                val effectiveRamMb = budget.effectiveRamMb
+                                val effectiveTcgCacheMb = budget.effectiveTcgCacheMb
+                                if (budget.wasClamped) {
+                                    Log.w(
+                                        TAG,
+                                        "v1.5.0 MemoryGuard clamped VM to prevent lmkd kill: RAM ${ramMb}MB->${effectiveRamMb}MB, TCG ${tcgCacheMb}MB->${effectiveTcgCacheMb}MB (host total=${hostTotalMb}MB, avail=${hostAvailMb}MB)"
+                                    )
+                                } else {
+                                    Log.i(
+                                        TAG,
+                                        "v1.5.0 MemoryGuard OK: RAM=${effectiveRamMb}MB, TCG=${effectiveTcgCacheMb}MB (host total=${hostTotalMb}MB, avail=${hostAvailMb}MB)"
+                                    )
+                                }
 
                                 try {
                                     nativeConfigureV14Performance(
@@ -394,29 +452,33 @@ class QemuService : Service() {
                                         portForwards
                                     )
                                 } catch (t: Throwable) {
-                                    Log.w(TAG, "v1.4.0 native performance config failed", t)
+                                    Log.w(TAG, "v1.4.2 native performance config failed", t)
                                 }
 
-                                // Android ADPF (API 31+) performance hint session to keep SoC clocks responsive
-                                var adpfSession: PerformanceHintManager.Session? = null
-                                if (bigCorePinning && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    try {
-                                        val hintManager = getSystemService(PerformanceHintManager::class.java)
-                                        adpfSession = hintManager?.createHintSession(
-                                            intArrayOf(android.os.Process.myTid()),
-                                            16_666_666L
-                                        )
-                                        if (adpfSession != null) {
-                                            Log.i(TAG, "v1.4.0 ADPF PerformanceHintSession active for QEMU worker")
-                                        }
-                                    } catch (t: Throwable) {
-                                        Log.w(TAG, "ADPF PerformanceHintSession unavailable: ${t.message}")
-                                    }
+                                try {
+                                    nativeConfigureV15Hardware(
+                                        displayResolution,
+                                        vramMb,
+                                        diskCacheMode,
+                                        bootMenu,
+                                        virtioBalloon,
+                                        usbDriveUri,
+                                        usbDriveName
+                                    )
+                                } catch (t: Throwable) {
+                                    Log.w(TAG, "v1.5.0 native hardware config failed", t)
                                 }
 
-                                // Live RGE v2 Telemetry reporter thread (real guest FPS & resolution -> UI HUD)
+                                // Live RGE v2.2 Telemetry + Thermal-Aware Auto-Pacing thread
                                 val telemetryActive = AtomicBoolean(true)
+                                val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
                                 val telemetryThread = Thread {
+                                    var lastSentFps = -1
+                                    var lastSentW = -1
+                                    var lastSentH = -1
+                                    var lastSentTemp = -1
+                                    var lastSentThermal = -1
+                                    var lastAutoThermalHz = 30
                                     while (telemetryActive.get() && qemuProcessActive.get()) {
                                         try {
                                             Thread.sleep(1000L)
@@ -424,20 +486,50 @@ class QemuService : Service() {
                                             val fps = RedBoxGfx.nativeGetFps()
                                             val gw = RedBoxGfx.nativeGetWidth()
                                             val gh = RedBoxGfx.nativeGetHeight()
-                                            if (replyTo != null && (fps > 0 || gw > 0)) {
+                                            val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                try { powerManager?.currentThermalStatus ?: 0 } catch (_: Throwable) { 0 }
+                                            } else 0
+                                            val batteryTempTenths = try {
+                                                registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                                                    ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+                                            } catch (_: Throwable) { 0 }
+
+                                            // Thermal-aware auto-pacing when user is on Auto FPS (0)
+                                            if (userRequestedRgeFps <= 0) {
+                                                val desiredHz = when {
+                                                    thermalStatus >= 3 -> 20
+                                                    thermalStatus == 2 -> 24
+                                                    else -> 30
+                                                }
+                                                if (desiredHz != lastAutoThermalHz) {
+                                                    lastAutoThermalHz = desiredHz
+                                                    try {
+                                                        RedBoxGfx.nativeSetRefreshRate(desiredHz)
+                                                        Log.i(TAG, "v1.5.0 Thermal-aware RGE pacing -> ${desiredHz}Hz (thermal=$thermalStatus)")
+                                                    } catch (_: Throwable) {}
+                                                }
+                                            }
+
+                                            if (replyTo != null &&
+                                                (fps != lastSentFps || gw != lastSentW || gh != lastSentH ||
+                                                    batteryTempTenths != lastSentTemp || thermalStatus != lastSentThermal) &&
+                                                (fps > 0 || gw > 0 || batteryTempTenths > 0)
+                                            ) {
+                                                lastSentFps = fps
+                                                lastSentW = gw
+                                                lastSentH = gh
+                                                lastSentTemp = batteryTempTenths
+                                                lastSentThermal = thermalStatus
                                                 val msg = Message.obtain(null, QemuIpc.MSG_RGE_TELEMETRY).apply {
                                                     this.data = Bundle().apply {
                                                         putInt(QemuIpc.KEY_RGE_LIVE_FPS, fps)
                                                         putInt(QemuIpc.KEY_RGE_GUEST_WIDTH, gw)
                                                         putInt(QemuIpc.KEY_RGE_GUEST_HEIGHT, gh)
+                                                        putInt(QemuIpc.KEY_BATTERY_TEMP_TENTHS, batteryTempTenths)
+                                                        putInt(QemuIpc.KEY_THERMAL_STATUS, thermalStatus)
                                                     }
                                                 }
                                                 replyTo.send(msg)
-                                            }
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                                try {
-                                                    adpfSession?.reportActualWorkDuration(16_000_000L)
-                                                } catch (_: Throwable) {}
                                             }
                                         } catch (_: InterruptedException) {
                                             break
@@ -449,16 +541,18 @@ class QemuService : Service() {
                                     start()
                                 }
 
+                                // v1.4.2: Use gentle MORE_FAVORABLE (-1) instead of URGENT_DISPLAY (-8)
+                                // so QEMU vCPUs never starve Android SurfaceFlinger or trigger OEM watchdogs.
                                 try {
                                     android.os.Process.setThreadPriority(
                                         if (highPriority)
-                                            android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+                                            android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE
                                         else
                                             android.os.Process.THREAD_PRIORITY_DEFAULT
                                     )
                                     Log.i(
                                         TAG,
-                                        "QEMU worker priority: ${if (highPriority) "HIGH" else "DEFAULT"}; nice=${android.os.Process.getThreadPriority(android.os.Process.myTid())}"
+                                        "QEMU worker priority: ${if (highPriority) "FAVORABLE" else "DEFAULT"}; nice=${android.os.Process.getThreadPriority(android.os.Process.myTid())}"
                                     )
                                 } catch (error: Throwable) {
                                     Log.w(
@@ -470,7 +564,7 @@ class QemuService : Service() {
 
                                 Log.i(
                                     TAG,
-                                    "Launch config: RAM=${ramMb}MB, cores=$cpuCores, cpu=$cpuModel, machine=$machineType, disk=$diskInterface, display=$displayAdapter, 3D=$threeDAcceleration, network=$networkEnabled, sound=$soundCard, boot=$bootPriority, firmware=$firmwareMode, highPriority=$highPriority, MTTCG=$multiThreadedTcg, TCG=${tcgCacheMb}MB, usb=$usbController, ptr=$pointerMode, hpetOff=$disableHpet, ioThread=$virtioIoThread"
+                                    "Launch config: RAM=${effectiveRamMb}MB, cores=$cpuCores, cpu=$cpuModel, machine=$machineType, disk=$diskInterface, display=$displayAdapter, 3D=$threeDAcceleration, network=$networkEnabled, sound=$soundCard, boot=$bootPriority, firmware=$firmwareMode, highPriority=$highPriority, MTTCG=$multiThreadedTcg, TCG=${effectiveTcgCacheMb}MB, usb=$usbController, ptr=$pointerMode, hpetOff=$disableHpet, ioThread=$virtioIoThread"
                                 )
 
                                 Log.d(
@@ -491,7 +585,7 @@ class QemuService : Service() {
 
                                 val result = try {
                                     nativeQemuStart(
-                                        ramMb,
+                                        effectiveRamMb,
                                         cpuCores,
                                         diskUri,
                                         diskImageName,
@@ -502,7 +596,7 @@ class QemuService : Service() {
                                         sharedFolderEnabled,
                                         cpuModel,
                                         cpuFlags,
-                                        tcgCacheMb,
+                                        effectiveTcgCacheMb,
                                         multiThreadedTcg,
                                         machineType,
                                         diskInterface,
@@ -520,9 +614,6 @@ class QemuService : Service() {
                                 } finally {
                                     telemetryActive.set(false)
                                     telemetryThread.interrupt()
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        try { adpfSession?.close() } catch (_: Throwable) {}
-                                    }
                                 }
 
                                 val nativeRunTimeMs =
@@ -780,10 +871,11 @@ class QemuService : Service() {
                     }
 
                     QemuIpc.MSG_SET_RGE_FPS -> {
-                        val targetFps = message.data.getInt(QemuIpc.KEY_RGE_TARGET_FPS, 60)
+                        val targetFps = message.data.getInt(QemuIpc.KEY_RGE_TARGET_FPS, 0)
+                        userRequestedRgeFps = targetFps
                         try {
                             RedBoxGfx.nativeSetRefreshRate(targetFps)
-                            Log.i(TAG, "v1.4.0 RGE refresh rate updated live -> $targetFps Hz")
+                            Log.i(TAG, "v1.5.0 RGE refresh rate updated live -> $targetFps Hz")
                         } catch (error: Throwable) {
                             Log.w(TAG, "Could not update RGE refresh rate", error)
                         }

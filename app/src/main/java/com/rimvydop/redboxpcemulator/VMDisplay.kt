@@ -2,11 +2,15 @@ package com.rimvydop.redboxpcemulator
 
 import android.util.Log
 import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import org.libsdl.app.SDLActivity
@@ -23,6 +27,7 @@ fun VMDisplay(
 ) {
     val currentFrameRate = rememberUpdatedState(preferredFrameRate)
     val currentOnSurfaceViewReady = rememberUpdatedState(onSurfaceViewReady)
+    var lastAppliedRefresh by remember { mutableIntStateOf(0) }
     AndroidView(
         modifier = modifier,
 
@@ -138,12 +143,10 @@ fun VMDisplay(
             if (currentSurface.isValid) {
                 applyRedBoxFrameRate(currentSurface, preferredFrameRate)
             }
-            // RedBox v0.2.1 - manual display refresh.
-            // Reading refreshRequest makes AndroidView's update block run when
-            // the toolbar Refresh button increments it. The existing SDL
-            // Surface is preserved; we simply resend its current metadata to
-            // QEMU so the display bridge can redraw without restarting the VM.
-            if (refreshRequest > 0) {
+            // RedBox v1.4.2 - only resend display Surface when refreshRequest actually increments!
+            // Prevents recompositions from tearing down and reconnecting RGE's ANativeWindow.
+            if (refreshRequest > lastAppliedRefresh) {
+                lastAppliedRefresh = refreshRequest
                 val holder = surfaceView.holder
                 val surface = holder.surface
 

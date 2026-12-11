@@ -31,7 +31,9 @@ class RedBoxV140UnitTest {
         val win10 = presets.first { it.id == "win10_11_turbo" }
         assertEquals("XHCI", win10.usbController)
         assertEquals("Turbo", win10.performancePreset)
-        assertTrue(win10.disableHpet)
+        assertEquals("4 cores", win10.cpuCores)
+        assertEquals("256 MB", win10.tcgCache)
+        assertFalse(win10.disableHpet) // Stable multi-core Windows TCG timers
 
         // Windows 7 SP1 lacks inbox USB 3.0 XHCI driver, so it must default to UHCI
         val win7 = presets.first { it.id == "win7_fast" }
@@ -41,7 +43,8 @@ class RedBoxV140UnitTest {
         val linux = presets.first { it.id == "linux_turbo" }
         assertEquals("VirtIO SCSI", linux.diskInterface)
         assertEquals("XHCI", linux.usbController)
-        assertTrue(linux.virtioIoThread)
+        assertEquals("256 MB", linux.tcgCache)
+        assertTrue(linux.disableHpet)
     }
 
     @Test
@@ -107,11 +110,48 @@ class RedBoxV140UnitTest {
         )
         assertEquals("XHCI", vm.usbController)
         assertEquals("Tablet", vm.pointerMode)
-        assertTrue(vm.disableHpet)
-        assertTrue(vm.virtioIoThread)
+        assertEquals("256 MB", vm.tcgCache)
+        assertFalse(vm.disableHpet)
+        assertFalse(vm.virtioIoThread)
         assertTrue(vm.bigCorePinning)
         assertEquals("", vm.portForwards)
         assertFalse(vm.sharedFolderEnabled)
+    }
+
+    @Test
+    fun memoryGuard_preventsLmkdOomAndClampsExcessiveTcgCache() {
+        // 8 GB tablet requesting 4096 MB RAM + 1024 MB TCG cache -> TCG clamped to 256 MB
+        val eightGb = RedBoxMemoryGuard.computeSafeBudget(
+            requestedRamMb = 4096,
+            requestedTcgCacheMb = 1024,
+            hostTotalRamMb = 8192,
+            hostAvailRamMb = 4200
+        )
+        assertEquals(256, eightGb.effectiveTcgCacheMb)
+        assertTrue(eightGb.wasClamped)
+        assertTrue(eightGb.effectiveRamMb <= 4096)
+
+        // 6 GB device with tight free RAM -> clamps RAM safely below OOM cliff
+        val sixGbTight = RedBoxMemoryGuard.computeSafeBudget(
+            requestedRamMb = 4096,
+            requestedTcgCacheMb = 1024,
+            hostTotalRamMb = 6144,
+            hostAvailRamMb = 2200
+        )
+        assertEquals(256, sixGbTight.effectiveTcgCacheMb)
+        assertTrue("Expected RAM clamp on 6 GB tight host", sixGbTight.effectiveRamMb < 4096)
+        assertTrue(sixGbTight.effectiveRamMb >= 1024)
+
+        // 12 GB flagship with generous headroom -> keeps 3072 MB RAM + 512 MB TCG intact
+        val flagship = RedBoxMemoryGuard.computeSafeBudget(
+            requestedRamMb = 3072,
+            requestedTcgCacheMb = 512,
+            hostTotalRamMb = 12288,
+            hostAvailRamMb = 6500
+        )
+        assertEquals(3072, flagship.effectiveRamMb)
+        assertEquals(512, flagship.effectiveTcgCacheMb)
+        assertFalse(flagship.wasClamped)
     }
 
     @Test
@@ -147,7 +187,7 @@ class RedBoxV140UnitTest {
             machineType = "pc",
             diskInterface = "IDE",
             usbController = "UHCI",
-            disableHpet = false
+            disableHpet = true
         )
         val win10Audit = RedBoxAiEngine.auditVm(slowWin10)
         assertTrue(win10Audit.contains("Haswell"))
@@ -183,8 +223,10 @@ class RedBoxV140UnitTest {
             diskInterface = "VirtIO SCSI",
             usbController = "XHCI",
             graphicsEngine = "RGE",
+            displayResolution = "1280x720",
+            vramMb = 32,
             disableHpet = true,
-            virtioIoThread = true,
+            virtioIoThread = false,
             bigCorePinning = true
         )
         val linuxAudit = RedBoxAiEngine.auditVm(tunedLinux)
@@ -197,7 +239,7 @@ class RedBoxV140UnitTest {
         assertTrue(portReply.contains("tcp:2222-22"))
 
         val infoReply = RedBoxAiEngine.generateOfflineReply("Tell me RedBox info", listOf(slowWin10), deviceSummary = "Test Tablet")
-        assertTrue(infoReply.contains("v1.4.0"))
+        assertTrue(infoReply.contains("v1.5.0"))
         assertTrue(infoReply.contains("Test Tablet"))
         assertTrue(infoReply.contains("paypal.me/RimvydopLTU"))
         assertEquals("https://paypal.me/RimvydopLTU", REDBOX_PAYPAL_DONATE_URL)

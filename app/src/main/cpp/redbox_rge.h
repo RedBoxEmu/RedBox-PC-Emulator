@@ -36,8 +36,19 @@ uint64_t redbox_rge_get_generation(void);
 // Copy current guest frame into an RGBA destination buffer (returns generation counter)
 int redbox_rge_copy_frame(void* dst, int dst_stride, int max_w, int max_h);
 
-// Set guest frame refresh rate (in Hz; 0 = Auto 60 Hz)
+// Set guest frame refresh rate (in Hz; 0 = Auto 30 Hz)
 void redbox_rge_set_refresh_rate(int hz);
+
+// Notify RGE of user input so adaptive idle throttling snaps back to full frame rate instantly
+void redbox_rge_notify_input(void);
+
+// Called ONLY from QEMU's main-loop thread (with BQL held) after input dispatch:
+// immediately re-arms the RGE refresh timer at full rate if it was in idle-throttle mode.
+void redbox_rge_kick_on_input(void);
+
+// Called ONLY from QEMU's main-loop thread (with BQL held) right before shutdown:
+// disarms RGE's QEMU refresh timer without cross-thread timerlist races.
+void redbox_rge_disarm_timer_on_mainloop(void);
 
 #ifdef __cplusplus
 }

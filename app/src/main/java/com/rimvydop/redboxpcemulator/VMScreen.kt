@@ -92,6 +92,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private class RedBoxTouchTracker {
+    var touchLastX: Float = 0f
+    var touchLastY: Float = 0f
+    var touchActive: Boolean = false
+    var touchMoved: Boolean = false
+    var directTouchButtonHeld: Boolean = false
+    var lastMoveSendMs: Long = 0L
+    var virtualCursorX: Float = 16384f
+    var virtualCursorY: Float = 16384f
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VMScreen(
@@ -101,6 +112,8 @@ fun VMScreen(
     rgeLiveFps: Int = 0,
     rgeGuestWidth: Int = 0,
     rgeGuestHeight: Int = 0,
+    batteryTempTenths: Int = 0,
+    thermalStatus: Int = 0,
     onChangePrimaryIso: () -> Unit = {},
     onEjectPrimaryIso: () -> Unit = {},
     onChangeDriverIso: () -> Unit = {},
@@ -188,12 +201,18 @@ fun VMScreen(
     var showFpsMenu by remember { mutableStateOf(false) }
     var showShutdownConfirmation by remember { mutableStateOf(false) }
 
-    // v1.2.0: On-screen Gamepad and Performance Telemetry HUD
+    // v1.2.0 / v1.5.0: On-screen Gamepad, Performance Telemetry HUD & Retro Display Filter
     var showGamepad by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(false) }
-    var currentFps by remember { mutableStateOf(60) }
-    var frameCount by remember { mutableStateOf(0) }
-    var lastFpsTime by remember { mutableStateOf(System.currentTimeMillis()) }
+    var currentFps by remember { mutableStateOf(30) }
+    val sessionStartMs = remember { System.currentTimeMillis() }
+    var uptimeSeconds by remember { mutableStateOf(0L) }
+    var fpsHistory by remember { mutableStateOf(listOf<Int>()) }
+    var crtFilterMode by remember { mutableStateOf("Off") }
+    var showCrtMenu by remember { mutableStateOf(false) }
+
+    // v1.4.2: Non-state touch tracker eliminates Compose recompositions on touch/drag
+    val touchTracker = remember { RedBoxTouchTracker() }
 
     // v1.4.0: Direct Touch (usb-tablet), Special Keys Bar & Display Scaling
     var directTouchMode by remember(vm.pointerMode) { mutableStateOf(vm.pointerMode == "Tablet") }
@@ -202,7 +221,6 @@ fun VMScreen(
     var showScalingMenu by remember { mutableStateOf(false) }
     var touchAreaWidth by remember { mutableStateOf(1f) }
     var touchAreaHeight by remember { mutableStateOf(1f) }
-    var directTouchButtonHeld by remember { mutableStateOf(false) }
 
     fun sendKeyCombo(keyCodes: List<Int>) {
         scope.launch {
@@ -216,58 +234,37 @@ fun VMScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    // v1.4.2 / v1.5.0: Only measure UI FPS, sparkline history & uptime while HUD is visible,
+    // so VMScreen NEVER recomposes at 60-120 Hz in the background!
+    val latestRgeFps = androidx.compose.runtime.rememberUpdatedState(rgeLiveFps)
+    LaunchedEffect(showHud) {
+        if (!showHud) return@LaunchedEffect
+        var frames = 0
+        var windowStart = System.currentTimeMillis()
         while (true) {
             withFrameNanos {
-                frameCount++
+                frames++
                 val now = System.currentTimeMillis()
-                val elapsed = now - lastFpsTime
-                if (elapsed >= 1000) {
-                    currentFps = (frameCount * 1000L / elapsed).toInt()
-                    frameCount = 0
-                    lastFpsTime = now
+                val elapsed = now - windowStart
+                if (elapsed >= 1000L) {
+                    val measured = (frames * 1000L / elapsed).toInt()
+                    currentFps = measured
+                    uptimeSeconds = ((now - sessionStartMs) / 1000L).coerceAtLeast(0L)
+                    val sample = if (vm.graphicsEngine == "RGE" && latestRgeFps.value > 0) latestRgeFps.value else measured
+                    fpsHistory = (fpsHistory + sample).takeLast(20)
+                    frames = 0
+                    windowStart = now
                 }
             }
         }
     }
 
-    /*
-     * v0.2.0 Mouse Pointer v2
-     *
-     * The VM display now has an explicit mouse mode. When enabled, the
-     * transparent Android input layer behaves like a laptop touchpad:
-     * every finger-down starts a fresh relative movement sequence, so the
-     * user can lift, reposition, and continue moving the guest pointer.
-     */
     var mouseModeEnabled by remember {
         mutableStateOf(true)
     }
 
-    /*
-     * RedBox v0.2.1 - Mouse sensitivity.
-     * Normal (1.0x) preserves the v0.2.0 mouse behavior.
-     */
     var mouseSensitivity by remember {
         mutableStateOf(1.0f)
-    }
-
-    /*
-     * Mouse v4 - Stage 2:
-     * Keep relative-touch state across Compose recompositions.
-     * The previous implementation used ordinary local variables inside the
-     * display Box; those could reset while a swipe was still active.
-     */
-    var touchLastX by remember {
-        mutableStateOf(0f)
-    }
-    var touchLastY by remember {
-        mutableStateOf(0f)
-    }
-    var touchActive by remember {
-        mutableStateOf(false)
-    }
-    var touchMoved by remember {
-        mutableStateOf(false)
     }
 
     /*
@@ -462,6 +459,37 @@ fun VMScreen(
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text(mode, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Retro display filter",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf("Off" to "Off", "CRT Scanlines" to "CRT", "Warm Amber" to "Amber", "Retro Green" to "Green").forEach { (mode, shortLbl) ->
+                                if (crtFilterMode == mode) {
+                                    Button(
+                                        onClick = { crtFilterMode = mode },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(shortLbl, fontSize = 10.sp, maxLines = 1)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { crtFilterMode = mode },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(shortLbl, fontSize = 10.sp, maxLines = 1)
                                     }
                                 }
                             }
@@ -946,11 +974,17 @@ fun VMScreen(
                         }
                     )
 
+                    RedBoxRetroDisplayOverlay(
+                        filterMode = crtFilterMode,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
                     /*
-                     * v1.4.0 Dual Input Layer:
-                     * - Direct Touch (usb-tablet): maps taps & drags directly to guest coordinates (0..32767)
-                     * - Trackpad (usb-mouse): relative cursor deltas
-                     * - 2-finger tap triggers Right Click in both modes!
+                     * v1.4.2 Zero-Recomposition Dual Input Layer:
+                     * - Uses non-state RedBoxTouchTracker (0 Compose recompositions during input)
+                     * - Rate-limits ACTION_MOVE IPC to ~60 Hz so 120-240 Hz tablets never flood Binder
+                     * - Works cleanly with single lean usb-tablet (both Direct Touch & Trackpad modes!)
+                     * - 2-finger tap triggers Right Click in both modes
                      */
                     if (mouseModeEnabled) {
                         Box(
@@ -958,14 +992,16 @@ fun VMScreen(
                                 .fillMaxSize()
                                 .pointerInteropFilter { event ->
                                     if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 2) {
-                                        if (directTouchButtonHeld) {
+                                        if (touchTracker.directTouchButtonHeld) {
                                             redBoxActivity?.sendRedBoxMouseButton(0, false)
-                                            directTouchButtonHeld = false
+                                            touchTracker.directTouchButtonHeld = false
                                         }
                                         redBoxActivity?.rightClickRedBoxMouse()
-                                        touchActive = false
+                                        touchTracker.touchActive = false
                                         return@pointerInteropFilter true
                                     }
+
+                                    val nowMs = android.os.SystemClock.uptimeMillis()
 
                                     if (directTouchMode) {
                                         val normX = ((event.x / touchAreaWidth) * 32767f).toInt().coerceIn(0, 32767)
@@ -973,22 +1009,29 @@ fun VMScreen(
                                         when (event.actionMasked) {
                                             MotionEvent.ACTION_DOWN -> {
                                                 view.parent?.requestDisallowInterceptTouchEvent(true)
+                                                touchTracker.virtualCursorX = normX.toFloat()
+                                                touchTracker.virtualCursorY = normY.toFloat()
+                                                touchTracker.lastMoveSendMs = nowMs
                                                 redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
                                                 redBoxActivity?.sendRedBoxMouseButton(0, true)
-                                                directTouchButtonHeld = true
+                                                touchTracker.directTouchButtonHeld = true
                                                 true
                                             }
                                             MotionEvent.ACTION_MOVE -> {
                                                 view.parent?.requestDisallowInterceptTouchEvent(true)
-                                                if (event.pointerCount == 1) {
+                                                if (event.pointerCount == 1 && (nowMs - touchTracker.lastMoveSendMs >= 16L)) {
+                                                    touchTracker.lastMoveSendMs = nowMs
+                                                    touchTracker.virtualCursorX = normX.toFloat()
+                                                    touchTracker.virtualCursorY = normY.toFloat()
                                                     redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
                                                 }
                                                 true
                                             }
                                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                if (directTouchButtonHeld) {
+                                                if (touchTracker.directTouchButtonHeld) {
+                                                    redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
                                                     redBoxActivity?.sendRedBoxMouseButton(0, false)
-                                                    directTouchButtonHeld = false
+                                                    touchTracker.directTouchButtonHeld = false
                                                 }
                                                 view.parent?.requestDisallowInterceptTouchEvent(false)
                                                 true
@@ -999,65 +1042,62 @@ fun VMScreen(
                                         when (event.actionMasked) {
                                             MotionEvent.ACTION_DOWN -> {
                                                 view.parent?.requestDisallowInterceptTouchEvent(true)
-                                                touchLastX = event.x
-                                                touchLastY = event.y
-                                                touchActive = true
-                                                touchMoved = false
+                                                touchTracker.touchLastX = event.x
+                                                touchTracker.touchLastY = event.y
+                                                touchTracker.touchActive = true
+                                                touchTracker.touchMoved = false
                                                 true
                                             }
 
                                             MotionEvent.ACTION_MOVE -> {
                                                 view.parent?.requestDisallowInterceptTouchEvent(true)
 
-                                                if (!touchActive) {
-                                                    touchLastX = event.x
-                                                    touchLastY = event.y
-                                                    touchActive = true
+                                                if (!touchTracker.touchActive) {
+                                                    touchTracker.touchLastX = event.x
+                                                    touchTracker.touchLastY = event.y
+                                                    touchTracker.touchActive = true
                                                     return@pointerInteropFilter true
                                                 }
 
-                                                for (historyIndex in 0 until event.historySize) {
-                                                    val historicalX = event.getHistoricalX(historyIndex)
-                                                    val historicalY = event.getHistoricalY(historyIndex)
-
-                                                    val dx = historicalX - touchLastX
-                                                    val dy = historicalY - touchLastY
-
-                                                    if (dx != 0f || dy != 0f) {
-                                                        touchMoved = true
-                                                        redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
+                                                val totalDx = event.x - touchTracker.touchLastX
+                                                val totalDy = event.y - touchTracker.touchLastY
+                                                if (kotlin.math.abs(totalDx) > 0.5f || kotlin.math.abs(totalDy) > 0.5f) {
+                                                    touchTracker.touchMoved = true
+                                                    if (nowMs - touchTracker.lastMoveSendMs >= 16L) {
+                                                        touchTracker.lastMoveSendMs = nowMs
+                                                        touchTracker.touchLastX = event.x
+                                                        touchTracker.touchLastY = event.y
+                                                        if (vm.pointerMode == "Tablet") {
+                                                            // Smooth virtual trackpad over single lean usb-tablet
+                                                            val scaleX = (32767f / touchAreaWidth) * mouseSensitivity * 1.4f
+                                                            val scaleY = (32767f / touchAreaHeight) * mouseSensitivity * 1.4f
+                                                            touchTracker.virtualCursorX = (touchTracker.virtualCursorX + totalDx * scaleX).coerceIn(0f, 32767f)
+                                                            touchTracker.virtualCursorY = (touchTracker.virtualCursorY + totalDy * scaleY).coerceIn(0f, 32767f)
+                                                            redBoxActivity?.moveRedBoxMouseAbsolute(
+                                                                touchTracker.virtualCursorX.toInt(),
+                                                                touchTracker.virtualCursorY.toInt()
+                                                            )
+                                                        } else {
+                                                            redBoxActivity?.moveRedBoxMouse(totalDx * mouseSensitivity, totalDy * mouseSensitivity)
+                                                        }
                                                     }
-
-                                                    touchLastX = historicalX
-                                                    touchLastY = historicalY
                                                 }
-
-                                                val dx = event.x - touchLastX
-                                                val dy = event.y - touchLastY
-
-                                                if (dx != 0f || dy != 0f) {
-                                                    touchMoved = true
-                                                    redBoxActivity?.moveRedBoxMouse(dx * mouseSensitivity, dy * mouseSensitivity)
-                                                }
-
-                                                touchLastX = event.x
-                                                touchLastY = event.y
                                                 true
                                             }
 
                                             MotionEvent.ACTION_UP -> {
-                                                if (touchActive && !touchMoved) {
+                                                if (touchTracker.touchActive && !touchTracker.touchMoved) {
                                                     redBoxActivity?.clickRedBoxMouse()
                                                 }
-                                                touchActive = false
-                                                touchMoved = false
+                                                touchTracker.touchActive = false
+                                                touchTracker.touchMoved = false
                                                 view.parent?.requestDisallowInterceptTouchEvent(false)
                                                 true
                                             }
 
                                             MotionEvent.ACTION_CANCEL -> {
-                                                touchActive = false
-                                                touchMoved = false
+                                                touchTracker.touchActive = false
+                                                touchTracker.touchMoved = false
                                                 view.parent?.requestDisallowInterceptTouchEvent(false)
                                                 true
                                             }
@@ -1167,7 +1207,7 @@ fun VMScreen(
                                             RedBoxToolbarButton(
                                                 icon = "⛶",
                                                 label = displayScaling,
-                                                active = displayScaling != "Fill",
+                                                active = displayScaling != "Fill" || crtFilterMode != "Off",
                                                 onClick = { showScalingMenu = true }
                                             )
                                             DropdownMenu(
@@ -1185,6 +1225,49 @@ fun VMScreen(
                                                         onClick = {
                                                             displayScaling = mode
                                                             showScalingMenu = false
+                                                        }
+                                                    )
+                                                }
+                                                HorizontalDivider()
+                                                listOf("Off", "CRT Scanlines", "Warm Amber", "Retro Green").forEach { filter ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("Filter: $filter") },
+                                                        leadingIcon = {
+                                                            if (crtFilterMode == filter) {
+                                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            crtFilterMode = filter
+                                                            showScalingMenu = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        VmToolbarAction.CRT_FILTER -> Box {
+                                            RedBoxToolbarButton(
+                                                icon = "📺",
+                                                label = if (crtFilterMode == "Off") "CRT" else "CRT On",
+                                                active = crtFilterMode != "Off",
+                                                onClick = { showCrtMenu = true }
+                                            )
+                                            DropdownMenu(
+                                                expanded = showCrtMenu,
+                                                onDismissRequest = { showCrtMenu = false }
+                                            ) {
+                                                listOf("Off", "CRT Scanlines", "Warm Amber", "Retro Green").forEach { filter ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("Filter: $filter") },
+                                                        leadingIcon = {
+                                                            if (crtFilterMode == filter) {
+                                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            crtFilterMode = filter
+                                                            showCrtMenu = false
                                                         }
                                                     )
                                                 }
@@ -1351,6 +1434,10 @@ fun VMScreen(
                         rgeLiveFps = rgeLiveFps,
                         guestWidth = rgeGuestWidth,
                         guestHeight = rgeGuestHeight,
+                        fpsHistory = fpsHistory,
+                        batteryTempTenths = batteryTempTenths,
+                        thermalStatus = thermalStatus,
+                        uptimeSeconds = uptimeSeconds,
                         onClose = { showHud = false }
                     )
                 }
@@ -1362,6 +1449,7 @@ fun VMScreen(
                             redBoxActivity?.sendRedBoxKeyboardKey(keyCode, down)
                         },
                         onKeyCombo = { combo -> sendKeyCombo(combo) },
+                        onTypeText = { text -> redBoxActivity?.typeRedBoxText(text) },
                         onClose = { showSpecialKeys = false }
                     )
                 }
@@ -1622,6 +1710,7 @@ private fun RedBoxToolbarButton(
         "Pad" -> Icons.Filled.SportsEsports
         "HUD" -> Icons.Filled.Speed
         "Fill", "Fit", "4:3", "16:9" -> Icons.Filled.AspectRatio
+        "CRT", "CRT On" -> Icons.Filled.Tv
         "CD-ROM" -> Icons.Filled.Album
         "Shot" -> Icons.Filled.CameraAlt
         "Logs" -> Icons.Filled.Terminal

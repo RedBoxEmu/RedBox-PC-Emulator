@@ -1,5 +1,6 @@
 package com.rimvydop.redboxpcemulator
 
+import android.content.Context
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.compose.animation.AnimatedVisibility
@@ -13,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,8 +23,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,14 +35,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rimvydop.redboxpcemulator.ui.theme.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 
 // ============================================================================
 // 1. ON-SCREEN GAMEPAD & GAMING KEYBOARD OVERLAY
@@ -338,7 +350,7 @@ private fun QuickKeyButton(
 }
 
 // ============================================================================
-// 2. REAL-TIME VM PERFORMANCE HUD OVERLAY (v1.4.0 Live RGE Guest FPS & Badges)
+// 2. REAL-TIME VM PERFORMANCE HUD OVERLAY (v1.5.0 FPS Sparkline + Temp + Uptime)
 // ============================================================================
 
 @Composable
@@ -349,6 +361,10 @@ fun RedBoxPerformanceHud(
     rgeLiveFps: Int = 0,
     guestWidth: Int = 0,
     guestHeight: Int = 0,
+    fpsHistory: List<Int> = emptyList(),
+    batteryTempTenths: Int = 0,
+    thermalStatus: Int = 0,
+    uptimeSeconds: Long = 0L,
     onClose: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hudPulse")
@@ -364,17 +380,33 @@ fun RedBoxPerformanceHud(
 
     val displayedFps = if (vm.graphicsEngine == "RGE" && rgeLiveFps > 0) rgeLiveFps else fps
     val fpsLabel = if (vm.graphicsEngine == "RGE" && rgeLiveFps > 0) "$displayedFps GUEST FPS" else "$displayedFps FPS"
-    val resolutionLabel = if (guestWidth > 0 && guestHeight > 0) "${guestWidth}×${guestHeight}" else vm.displayAdapter
+    val resolutionLabel = if (guestWidth > 0 && guestHeight > 0) "${guestWidth}×${guestHeight}" else "${vm.displayAdapter} (${vm.displayResolution})"
+
+    val tempCelsius = if (batteryTempTenths > 0) batteryTempTenths / 10f else 0f
+    val thermalLabel = when {
+        thermalStatus >= 4 -> "CRITICAL"
+        thermalStatus == 3 -> "WARM-PACED"
+        thermalStatus == 2 -> "MOD-PACED"
+        thermalStatus == 1 -> "LIGHT"
+        tempCelsius >= 43f -> "WARM"
+        else -> "COOL"
+    }
+    val thermalColor = when {
+        thermalStatus >= 4 || tempCelsius >= 45f -> Color(0xFFFF5268)
+        thermalStatus >= 2 || tempCelsius >= 41f -> RedBoxAmber
+        else -> RedBoxStatusOnline
+    }
+    val uptimeLabel = String.format(Locale.US, "%02d:%02d", uptimeSeconds / 60L, uptimeSeconds % 60L)
 
     Surface(
         modifier = modifier
-            .width(238.dp),
+            .width(250.dp),
         shape = RoundedCornerShape(16.dp),
         color = Color(0xF20B0E14),
         border = BorderStroke(1.dp, RedBoxGlassBorderGradient)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            // Header Row: FPS + Close
+            // Header Row: FPS + Uptime + Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -394,6 +426,14 @@ fun RedBoxPerformanceHud(
                         fontWeight = FontWeight.Black,
                         fontSize = 13.sp
                     )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = uptimeLabel,
+                        color = RedBoxTextSecondary,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
                 }
 
                 IconButton(
@@ -406,6 +446,36 @@ fun RedBoxPerformanceHud(
                         tint = RedBoxTextSecondary,
                         modifier = Modifier.size(14.dp)
                     )
+                }
+            }
+
+            // v1.5.0 Live FPS Sparkline Graph (last 20 samples)
+            if (fpsHistory.size >= 2) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x331B2433))
+                        .padding(horizontal = 4.dp, vertical = 3.dp)
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val samples = fpsHistory.takeLast(20)
+                        val maxVal = (samples.maxOrNull() ?: 60).coerceAtLeast(30).toFloat()
+                        val stepX = if (samples.size > 1) size.width / (samples.size - 1) else size.width
+                        val path = Path()
+                        samples.forEachIndexed { i, value ->
+                            val x = i * stepX
+                            val y = size.height - ((value.coerceAtLeast(0) / maxVal).coerceIn(0f, 1f) * size.height)
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color(0xFF00E5FF),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
                 }
             }
 
@@ -424,17 +494,26 @@ fun RedBoxPerformanceHud(
                 label = "TCG",
                 value = "${vm.tcgCache} • MT:${if (vm.multiThreadedTcg) "ON" else "OFF"}"
             )
-            HudMetricRow(label = "VIDEO", value = resolutionLabel)
+            HudMetricRow(label = "VIDEO", value = "$resolutionLabel • ${vm.vramMb}MB")
             HudMetricRow(
                 label = "ENGINE",
-                value = if (vm.graphicsEngine == "RGE") "RGE v2 (Dirty-Rect)" else "SDL (Legacy)",
+                value = if (vm.graphicsEngine == "RGE") "RGE v2.2 (Adaptive)" else "SDL (Legacy)",
                 valueColor = if (vm.graphicsEngine == "RGE") RedBoxStatusOnline else Color.White
             )
+            if (tempCelsius > 0f || thermalStatus > 0) {
+                val tempText = if (tempCelsius > 0f) {
+                    String.format(Locale.US, "%.1f°C • %s", tempCelsius, thermalLabel)
+                } else {
+                    thermalLabel
+                }
+                HudMetricRow(label = "THERMAL", value = tempText, valueColor = thermalColor)
+            }
             val optBadges = buildList {
                 if (vm.usbController == "XHCI") add("XHCI")
+                if (vm.diskCacheMode.contains("Turbo", ignoreCase = true)) add("TURBO-IO")
                 if (vm.disableHpet) add("NO-HPET")
-                if (vm.virtioIoThread && (vm.diskInterface == "VirtIO Block" || vm.diskInterface == "VirtIO SCSI")) add("IOThr")
-                if (vm.bigCorePinning) add("BIG-CPU")
+                if (vm.virtioBalloon) add("BALLOON")
+                if (vm.bigCorePinning) add("ADPF")
             }.joinToString(" · ").ifBlank { "Standard" }
             HudMetricRow(label = "TURBO", value = optBadges, valueColor = RedBoxCyan)
         }
@@ -442,16 +521,198 @@ fun RedBoxPerformanceHud(
 }
 
 // ============================================================================
-// 3. FLOATING SPECIAL PC KEYS BAR (Ctrl+Alt+Del, Win, Alt+Tab, F-Keys)
+// 2B. RETRO DISPLAY FILTER OVERLAY (v1.5.0 CRT Scanlines / Amber / Green)
 // ============================================================================
+
+@Composable
+fun RedBoxRetroDisplayOverlay(
+    filterMode: String,
+    modifier: Modifier = Modifier
+) {
+    if (filterMode == "Off" || filterMode.isBlank()) return
+
+    Canvas(modifier = modifier) {
+        when (filterMode) {
+            "Warm Amber" -> {
+                drawRect(color = Color(0x28FFB300))
+            }
+            "Retro Green" -> {
+                drawRect(color = Color(0x2600E676))
+            }
+        }
+
+        // Crisp lightweight horizontal CRT scanlines
+        val lineStep = 4.dp.toPx().coerceAtLeast(3f)
+        val scanColor = Color(0x2C000000)
+        var y = 0f
+        while (y < size.height) {
+            drawLine(
+                color = scanColor,
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 1.dp.toPx().coerceAtLeast(1f)
+            )
+            y += lineStep
+        }
+    }
+}
+
+// ============================================================================
+// 3. FLOATING SPECIAL PC KEYS BAR + QUICK & CUSTOM MACROS (v1.5.0)
+// ============================================================================
+
+data class RedBoxMacroEntry(
+    val label: String,
+    val text: String
+)
+
+object RedBoxMacroStore {
+    private const val PREFS_NAME = "redbox_custom_macros_v1"
+    private const val KEY_MACROS = "macros_encoded"
+    private const val RECORD_SEP = "\u001E"
+    private const val FIELD_SEP = "\u001F"
+
+    fun load(context: Context): List<RedBoxMacroEntry> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_MACROS, null) ?: return emptyList()
+        return decode(raw)
+    }
+
+    fun save(context: Context, macros: List<RedBoxMacroEntry>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MACROS, encode(macros))
+            .apply()
+    }
+
+    fun encode(macros: List<RedBoxMacroEntry>): String {
+        return macros.joinToString(RECORD_SEP) { m ->
+            val safeLabel = m.label.replace(RECORD_SEP, "").replace(FIELD_SEP, "")
+            val safeText = m.text.replace(RECORD_SEP, "").replace(FIELD_SEP, "")
+            "$safeLabel$FIELD_SEP$safeText"
+        }
+    }
+
+    fun decode(raw: String): List<RedBoxMacroEntry> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(RECORD_SEP).mapNotNull { rec ->
+            val parts = rec.split(FIELD_SEP, limit = 2)
+            val lbl = parts.getOrNull(0)?.trim().orEmpty()
+            val txt = parts.getOrNull(1).orEmpty()
+            if (lbl.isNotBlank() && txt.isNotEmpty()) RedBoxMacroEntry(lbl, txt) else null
+        }
+    }
+}
 
 @Composable
 fun RedBoxSpecialKeysBar(
     modifier: Modifier = Modifier,
     onKey: (keyCode: Int, down: Boolean) -> Unit,
     onKeyCombo: (List<Int>) -> Unit,
+    onTypeText: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    var customMacros by remember { mutableStateOf(RedBoxMacroStore.load(context)) }
+    var showMacroDialog by remember { mutableStateOf(false) }
+    var draftLabel by remember { mutableStateOf("") }
+    var draftText by remember { mutableStateOf("") }
+
+    if (showMacroDialog) {
+        AlertDialog(
+            onDismissRequest = { showMacroDialog = false },
+            containerColor = RedBoxSurface,
+            title = { Text("Custom Text Macros", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Save commands or text snippets to type into your VM in 1 tap (e.g. 'ipconfig', 'sudo apt update', or a login username).",
+                        fontSize = 11.sp,
+                        color = RedBoxTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = draftLabel,
+                        onValueChange = { draftLabel = it.take(18) },
+                        label = { Text("Button Label") },
+                        placeholder = { Text("e.g. IP Info") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it.take(120) },
+                        label = { Text("Text to Type") },
+                        placeholder = { Text("e.g. ipconfig") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val lbl = draftLabel.trim()
+                            val txt = draftText
+                            if (lbl.isNotBlank() && txt.isNotEmpty()) {
+                                val updated = customMacros + RedBoxMacroEntry(lbl, txt)
+                                customMacros = updated
+                                RedBoxMacroStore.save(context, updated)
+                                draftLabel = ""
+                                draftText = ""
+                            }
+                        },
+                        enabled = draftLabel.isNotBlank() && draftText.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCyan),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Add, null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Macro", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (customMacros.isNotEmpty()) {
+                        HorizontalDivider(color = RedBoxCardBorder)
+                        Text("Saved Macros", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RedBoxTextSecondary)
+                        customMacros.forEachIndexed { idx, macro ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = RedBoxSurfaceElevated,
+                                border = BorderStroke(1.dp, RedBoxCardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(macro.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                                        Text(macro.text, fontSize = 10.sp, color = RedBoxTextSecondary, maxLines = 1)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val updated = customMacros.toMutableList().apply { removeAt(idx) }
+                                            customMacros = updated
+                                            RedBoxMacroStore.save(context, updated)
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, "Delete macro", tint = RedBoxCrimson, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMacroDialog = false }) {
+                    Text("Done", color = RedBoxCyan, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     Surface(
         modifier = modifier
             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -485,6 +746,29 @@ fun RedBoxSpecialKeysBar(
                 onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_META_LEFT)) }
             )
             SpecialComboButton(
+                label = "Win+R",
+                accent = RedBoxCyan,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_R)) }
+            )
+            SpecialComboButton(
+                label = "Win+E",
+                accent = RedBoxCyan,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_E)) }
+            )
+            SpecialComboButton(
+                label = "TaskMgr",
+                accent = RedBoxAmber,
+                onClick = {
+                    onKeyCombo(
+                        listOf(
+                            KeyEvent.KEYCODE_CTRL_LEFT,
+                            KeyEvent.KEYCODE_SHIFT_LEFT,
+                            KeyEvent.KEYCODE_ESCAPE
+                        )
+                    )
+                }
+            )
+            SpecialComboButton(
                 label = "Alt+Tab",
                 accent = RedBoxAmber,
                 onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_TAB)) }
@@ -493,6 +777,30 @@ fun RedBoxSpecialKeysBar(
                 label = "Alt+F4",
                 accent = Color(0xFFFF6B7E),
                 onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_F4)) }
+            )
+            SpecialComboButton(
+                label = "Copy",
+                accent = RedBoxStatusOnline,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_C)) }
+            )
+            SpecialComboButton(
+                label = "Paste",
+                accent = RedBoxStatusOnline,
+                onClick = { onKeyCombo(listOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_V)) }
+            )
+
+            // User-saved custom typing macros
+            customMacros.forEach { macro ->
+                SpecialComboButton(
+                    label = macro.label,
+                    accent = Color(0xFF8B5CF6),
+                    onClick = { onTypeText(macro.text) }
+                )
+            }
+            SpecialComboButton(
+                label = "+ Macro",
+                accent = Color(0xFF8B5CF6),
+                onClick = { showMacroDialog = true }
             )
 
             QuickKeyButton(label = "ESC", keyCode = KeyEvent.KEYCODE_ESCAPE, onKey = onKey)

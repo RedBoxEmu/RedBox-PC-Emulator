@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rimvydop.redboxpcemulator.ui.theme.*
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +45,8 @@ fun VMDetailsScreen(
     onDuplicateVM: () -> Unit,
     onExportVM: () -> Unit = {},
     onAskAi: () -> Unit = {},
+    onToggleFavorite: () -> Unit = {},
+    onUpdateNotes: (String) -> Unit = {},
     onChangePrimaryIso: () -> Unit,
     onEjectPrimaryIso: () -> Unit,
     onChangeDriverIso: () -> Unit,
@@ -49,6 +54,41 @@ fun VMDetailsScreen(
     onDeleteVM: () -> Unit,
     onBack: () -> Unit
 ) {
+    var showNotesDialog by remember { mutableStateOf(false) }
+    var draftNotes by remember(vm.notes) { mutableStateOf(vm.notes) }
+
+    if (showNotesDialog) {
+        AlertDialog(
+            onDismissRequest = { showNotesDialog = false },
+            containerColor = RedBoxSurface,
+            title = { Text("VM Notes", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = draftNotes,
+                    onValueChange = { draftNotes = it.take(500) },
+                    label = { Text("Notes, credentials, or setup reminders") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateNotes(draftNotes.trim())
+                        showNotesDialog = false
+                    }
+                ) {
+                    Text("Save", color = RedBoxCyan, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotesDialog = false }) {
+                    Text("Cancel", color = RedBoxTextSecondary)
+                }
+            }
+        )
+    }
     // Pulsing transition for online state
     val infiniteTransition = rememberInfiniteTransition(label = "vmDetailsPulse")
     val pulseAlpha by infiniteTransition.animateFloat(
@@ -104,6 +144,13 @@ fun VMDetailsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            imageVector = if (vm.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (vm.isFavorite) "Unpin Favorite" else "Pin Favorite",
+                            tint = if (vm.isFavorite) RedBoxAmber else RedBoxTextSecondary
+                        )
+                    }
                     TextButton(
                         onClick = onEditVM,
                         enabled = !isRunning
@@ -231,13 +278,33 @@ fun VMDetailsScreen(
                             vm.diskImageName.isNotBlank() ->
                                 "Disk image attached. No primary ISO selected."
                             vm.isoImageName.isNotBlank() ->
-                                "Installation media attached. No primary disk selected."
+                                "LiveCD ISO attached (v1.5 ISO-only boot ready!)."
                             else ->
                                 "No boot storage or installation media selected."
                         },
                         color = RedBoxTextSecondary,
                         fontSize = 12.sp
                     )
+                    if (vm.lastRunEpochMs > 0L || vm.totalRuntimeSeconds > 0L) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val lastPlayedText = if (vm.lastRunEpochMs > 0L) {
+                            SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(vm.lastRunEpochMs))
+                        } else "Never"
+                        val runtimeMins = (vm.totalRuntimeSeconds / 60L)
+                        val runtimeLabel = if (runtimeMins >= 60L) {
+                            "${runtimeMins / 60L}h ${runtimeMins % 60L}m"
+                        } else if (runtimeMins > 0L) {
+                            "${runtimeMins}m"
+                        } else {
+                            "${vm.totalRuntimeSeconds}s"
+                        }
+                        Text(
+                            text = "Last played: $lastPlayedText  •  Total runtime: $runtimeLabel",
+                            color = RedBoxCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(18.dp))
 
@@ -367,13 +434,13 @@ fun VMDetailsScreen(
                     VMDetailRow(
                         icon = Icons.Default.Tv,
                         title = "Display Adapter",
-                        value = vm.displayAdapter
+                        value = "${vm.displayAdapter} \u2022 ${vm.displayResolution} (${vm.vramMb} MB)"
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
                         icon = Icons.Default.Speed,
                         title = "Graphics Engine",
-                        value = if (vm.graphicsEngine == "RGE") "RGE v2 (Dirty-Rect NEON)" else "SDL (Legacy)"
+                        value = if (vm.graphicsEngine == "RGE") "RGE v2.2 (Adaptive Idle-Throttle NEON)" else "SDL (Legacy)"
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
@@ -427,9 +494,15 @@ fun VMDetailsScreen(
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
+                        icon = Icons.Default.Usb,
+                        title = "Virtual USB Drive",
+                        value = vm.usbDriveImageName.ifBlank { "Not attached" }
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    VMDetailRow(
                         icon = Icons.Default.SettingsInputComponent,
-                        title = "Disk Interface",
-                        value = vm.diskInterface
+                        title = "Disk Bus & Cache",
+                        value = "${vm.diskInterface} \u2022 ${vm.diskCacheMode}"
                     )
                 }
             }
@@ -589,11 +662,13 @@ fun VMDetailsScreen(
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
                     VMDetailRow(
                         icon = Icons.Default.Bolt,
-                        title = "Turbo Engine",
+                        title = "Turbo & v1.5 Features",
                         value = buildList {
+                            if (vm.diskCacheMode.contains("Turbo", ignoreCase = true)) add("Turbo Cache")
+                            if (vm.bootMenu) add("Boot Menu")
+                            if (vm.virtioBalloon) add("Balloon")
                             if (vm.disableHpet) add("HPET Off")
-                            if (vm.virtioIoThread) add("IOThread")
-                            if (vm.bigCorePinning) add("Big-Core + ADPF")
+                            if (vm.bigCorePinning) add("ADPF")
                         }.joinToString(" \u2022 ").ifBlank { "Standard" }
                     )
                     if (vm.portForwards.isNotBlank()) {
@@ -609,6 +684,52 @@ fun VMDetailsScreen(
                         icon = Icons.Default.Terminal,
                         title = "Custom QEMU Parameters",
                         value = if (vm.qemuParams.isBlank()) "None" else "Active"
+                    )
+                }
+            }
+
+            // ================================================================
+            // 5B. PER-VM NOTES (v1.5.0)
+            // ================================================================
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = RedBoxCardBg,
+                border = BorderStroke(1.dp, RedBoxCardBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.EditNote, null, tint = RedBoxCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "VM NOTES",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                                color = RedBoxTextSecondary
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                draftNotes = vm.notes
+                                showNotesDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(if (vm.notes.isBlank()) "Add Note" else "Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxCyan)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = vm.notes.ifBlank { "No notes yet — store OS login info, installed drivers, or setup steps." },
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = if (vm.notes.isBlank()) RedBoxTextMuted else RedBoxTextPrimary
                     )
                 }
             }

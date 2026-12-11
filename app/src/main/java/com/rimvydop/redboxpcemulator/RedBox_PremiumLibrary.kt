@@ -13,9 +13,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,8 +28,12 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,10 +57,12 @@ fun RedBoxPremiumLibrary(
     isRunning: Boolean,
     onCreateVM: () -> Unit,
     onImportVM: () -> Unit = {},
+    onToggleFavorite: (Int) -> Unit = {},
     onVMClick: (Int) -> Unit
 ) {
     var filter by remember { mutableStateOf("All") }
     var search by remember { mutableStateOf("") }
+    var compactLayout by remember { mutableStateOf(false) }
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
 
@@ -70,22 +78,27 @@ fun RedBoxPremiumLibrary(
         label = "libraryPulseAlpha"
     )
 
-    val visible = savedVMs.mapIndexed { index, vm -> index to vm }.filter { (index, vm) ->
-        val matchesSearch = vm.name.contains(search, ignoreCase = true) ||
-                vm.architecture.contains(search, ignoreCase = true) ||
-                vm.diskImageName.contains(search, ignoreCase = true)
+    val visible = savedVMs.mapIndexed { index, vm -> index to vm }
+        .filter { (index, vm) ->
+            val matchesSearch = vm.name.contains(search, ignoreCase = true) ||
+                    vm.architecture.contains(search, ignoreCase = true) ||
+                    vm.diskImageName.contains(search, ignoreCase = true) ||
+                    vm.notes.contains(search, ignoreCase = true)
 
-        val vmNameLower = vm.name.lowercase()
-        val matchesFilter = when (filter) {
-            "Running" -> isRunning && runningVMIndex == index
-            "Stopped" -> !(isRunning && runningVMIndex == index)
-            "Windows" -> "win" in vmNameLower
-            "Linux" -> "linux" in vmNameLower || "ubuntu" in vmNameLower
-            else -> true
+            val vmNameLower = vm.name.lowercase()
+            val matchesFilter = when (filter) {
+                "Favorites" -> vm.isFavorite
+                "Running" -> isRunning && runningVMIndex == index
+                "Stopped" -> !(isRunning && runningVMIndex == index)
+                "Windows" -> "win" in vmNameLower
+                "Linux" -> "linux" in vmNameLower || "ubuntu" in vmNameLower ||
+                    "alpine" in vmNameLower || "tinycore" in vmNameLower || "slitaz" in vmNameLower
+                else -> true
+            }
+
+            matchesSearch && matchesFilter
         }
-
-        matchesSearch && matchesFilter
-    }
+        .sortedByDescending { it.second.isFavorite }
 
     LazyColumn(
         modifier = modifier
@@ -146,6 +159,25 @@ fun RedBoxPremiumLibrary(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                // Compact / Detailed Toggle Button
+                FilledIconButton(
+                    onClick = { compactLayout = !compactLayout },
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = RedBoxSurfaceElevated
+                    ),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = if (compactLayout) Icons.Filled.ViewAgenda else Icons.Filled.ViewList,
+                        contentDescription = if (compactLayout) "Detailed View" else "Compact View",
+                        tint = RedBoxTextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
 
                 // Import VM Config Button
                 FilledIconButton(
@@ -308,9 +340,11 @@ fun RedBoxPremiumLibrary(
         item {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
             ) {
-                listOf("All", "Running", "Stopped", "Windows", "Linux").forEach { option ->
+                listOf("All", "Favorites", "Running", "Stopped", "Windows", "Linux").forEach { option ->
                     val isSelected = filter == option
                     Surface(
                         modifier = Modifier.clickable { filter = option },
@@ -447,6 +481,7 @@ fun RedBoxPremiumLibrary(
                                     Image(
                                         painter = painterResource(id = osDrawableId),
                                         contentDescription = "OS Logo",
+                                        colorFilter = redBoxOsLogoColorFilter(osDrawableId),
                                         modifier = Modifier.size(24.dp),
                                         contentScale = ContentScale.Fit
                                     )
@@ -465,7 +500,7 @@ fun RedBoxPremiumLibrary(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = vm.name,
-                                    fontSize = 17.sp,
+                                    fontSize = if (compactLayout) 15.sp else 17.sp,
                                     fontWeight = FontWeight.Black,
                                     color = RedBoxTextPrimary,
                                     maxLines = 1,
@@ -473,12 +508,32 @@ fun RedBoxPremiumLibrary(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "${vm.architecture} • ${vm.machineType.uppercase()}",
+                                    text = if (compactLayout) {
+                                        "${vm.ram} • ${vm.cpuCores} • ${vm.diskInterface}"
+                                    } else {
+                                        "${vm.architecture} • ${vm.machineType.uppercase()}"
+                                    },
                                     fontSize = 11.sp,
                                     color = RedBoxCyan,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            IconButton(
+                                onClick = { onToggleFavorite(originalIndex) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (vm.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                    contentDescription = if (vm.isFavorite) "Unpin Favorite" else "Pin Favorite",
+                                    tint = if (vm.isFavorite) RedBoxAmber else RedBoxTextMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            Spacer(Modifier.width(4.dp))
 
                             // Running / Standby Pill
                             Surface(
@@ -509,77 +564,94 @@ fun RedBoxPremiumLibrary(
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        if (!compactLayout) {
+                            Spacer(Modifier.height(14.dp))
 
-                        // Specs pills
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            LibraryChip(label = vm.ram, icon = Icons.Filled.Memory)
-                            LibraryChip(label = "${vm.cpuCores} Core", icon = Icons.Filled.Tune)
-                            LibraryChip(label = vm.diskInterface, icon = Icons.Filled.Storage)
-                            LibraryChip(label = vm.displayAdapter, icon = Icons.Filled.Computer)
-                        }
+                            // Specs pills
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                LibraryChip(label = vm.ram, icon = Icons.Filled.Memory)
+                                LibraryChip(label = "${vm.cpuCores} Core", icon = Icons.Filled.Tune)
+                                LibraryChip(label = vm.diskInterface, icon = Icons.Filled.Storage)
+                                LibraryChip(label = vm.displayAdapter, icon = Icons.Filled.Computer)
+                            }
 
-                        Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                        // Storage metadata line
-                        val storageText = when {
-                            vm.diskImageName.isNotBlank() -> "Disk: ${vm.diskImageName}"
-                            vm.isoImageName.isNotBlank() -> "Boot ISO: ${vm.isoImageName}"
-                            else -> "No virtual disk attached"
-                        }
+                            // Storage + Runtime metadata line
+                            val runtimeBadge = if (vm.totalRuntimeSeconds >= 60L) {
+                                val mins = vm.totalRuntimeSeconds / 60L
+                                if (mins >= 60L) " • ${mins / 60L}h ${mins % 60L}m played" else " • ${mins}m played"
+                            } else ""
+                            val storageText = when {
+                                vm.diskImageName.isNotBlank() -> "Disk: ${vm.diskImageName}$runtimeBadge"
+                                vm.isoImageName.isNotBlank() -> "LiveCD ISO: ${vm.isoImageName}$runtimeBadge"
+                                else -> "No virtual disk attached$runtimeBadge"
+                            }
 
-                        Text(
-                            text = storageText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = 11.sp,
-                            color = RedBoxTextSecondary
-                        )
-
-                        Spacer(Modifier.height(14.dp))
-
-                        HorizontalDivider(color = RedBoxDivider)
-
-                        Spacer(Modifier.height(10.dp))
-
-                        // Bottom action buttons
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
                             Text(
-                                text = "TAP TO CONFIGURE",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp,
-                                color = RedBoxTextMuted,
-                                modifier = Modifier.weight(1f)
+                                text = storageText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 11.sp,
+                                color = RedBoxTextSecondary
                             )
 
-                            Button(
-                                onClick = { onVMClick(originalIndex) },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (running) Color(0xFF0E7D46) else RedBoxCrimson
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (running) Icons.Filled.Computer else Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = Color.White
-                                )
-                                Spacer(Modifier.width(6.dp))
+                            if (vm.notes.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = if (running) "OPEN CONTROLS" else "LAUNCH",
+                                    text = "Note: ${vm.notes}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White
+                                    color = RedBoxTextMuted
                                 )
+                            }
+
+                            Spacer(Modifier.height(14.dp))
+
+                            HorizontalDivider(color = RedBoxDivider)
+
+                            Spacer(Modifier.height(10.dp))
+
+                            // Bottom action buttons
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "TAP TO CONFIGURE",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.sp,
+                                    color = RedBoxTextMuted,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Button(
+                                    onClick = { onVMClick(originalIndex) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (running) Color(0xFF0E7D46) else RedBoxCrimson
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (running) Icons.Filled.Computer else Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = Color.White
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (running) "OPEN CONTROLS" else "LAUNCH",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                     }

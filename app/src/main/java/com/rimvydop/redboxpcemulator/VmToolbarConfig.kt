@@ -29,6 +29,7 @@ enum class VmToolbarAction(
     PAD("pad", "Pad", "Toggle on-screen touch gamepad", true),
     HUD("hud", "HUD", "Toggle live RGE FPS & telemetry HUD", true),
     SCALING("scaling", "Aspect", "Display scaling (Fit / 4:3 / 16:9 / Fill)", true),
+    CRT_FILTER("crt", "CRT", "Retro CRT scanlines / Amber / Green display filter", false),
     CDROM("cdrom", "CD-ROM", "Change or eject Primary & Driver ISOs", true),
     SCREENSHOT("screenshot", "Shot", "Capture VM screen screenshot (PNG)", true),
     LOGS("logs", "Logs", "View live QEMU & RedBox diagnostic logs", true),

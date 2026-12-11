@@ -13,8 +13,8 @@ android {
         applicationId = "com.rimvydop.redboxpcemulator"
         minSdk = 26
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.4.0"
+        versionCode = 21
+        versionName = "1.5.0"
 
         ndk {
             abiFilters.add("arm64-v8a")

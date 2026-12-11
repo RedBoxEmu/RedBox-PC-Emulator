@@ -43,13 +43,13 @@ object RedBoxOsPresetCatalog {
         RedBoxOsPreset(
             id = "win10_11_turbo",
             title = "Windows 10 / 11 (Turbo)",
-            subtitle = "Haswell • 6C • Q35 • XHCI • HPET Off",
+            subtitle = "Haswell • 4C • 3 GB • Q35 • XHCI • RGE v2.1",
             osCategory = "Windows",
             architecture = "x86_64",
-            ram = "4096 MB",
-            cpuCores = "6 cores",
+            ram = "3072 MB",
+            cpuCores = "4 cores",
             cpuModel = "Haswell",
-            tcgCache = "1024 MB",
+            tcgCache = "256 MB",
             multiThreadedTcg = true,
             machineType = "q35",
             diskInterface = "AHCI",
@@ -58,8 +58,8 @@ object RedBoxOsPresetCatalog {
             networkAdapter = "Intel E1000E",
             usbController = "XHCI",
             pointerMode = "Tablet",
-            disableHpet = true,
-            virtioIoThread = true,
+            disableHpet = false, // Stable Windows multi-core TCG clock
+            virtioIoThread = false,
             bigCorePinning = true,
             performancePreset = "Turbo"
         ),
@@ -72,7 +72,7 @@ object RedBoxOsPresetCatalog {
             ram = "2048 MB",
             cpuCores = "4 cores",
             cpuModel = "SandyBridge",
-            tcgCache = "512 MB",
+            tcgCache = "256 MB",
             multiThreadedTcg = true,
             machineType = "pc",
             diskInterface = "AHCI",
@@ -81,8 +81,8 @@ object RedBoxOsPresetCatalog {
             networkAdapter = "Intel E1000",
             usbController = "UHCI", // Win 7 SP1 lacks built-in USB 3.0 XHCI driver
             pointerMode = "Tablet",
-            disableHpet = true,
-            virtioIoThread = true,
+            disableHpet = false,
+            virtioIoThread = false,
             bigCorePinning = true,
             performancePreset = "Performance"
         ),
@@ -95,7 +95,7 @@ object RedBoxOsPresetCatalog {
             ram = "1024 MB",
             cpuCores = "2 cores",
             cpuModel = "core2duo",
-            tcgCache = "512 MB",
+            tcgCache = "256 MB",
             multiThreadedTcg = true,
             machineType = "pc",
             diskInterface = "IDE",
@@ -104,7 +104,7 @@ object RedBoxOsPresetCatalog {
             networkAdapter = "Realtek RTL8139",
             usbController = "UHCI",
             pointerMode = "Tablet",
-            disableHpet = true,
+            disableHpet = false,
             virtioIoThread = false,
             bigCorePinning = true,
             performancePreset = "Balanced"
@@ -118,7 +118,7 @@ object RedBoxOsPresetCatalog {
             ram = "256 MB",
             cpuCores = "1 core",
             cpuModel = "n270",
-            tcgCache = "256 MB",
+            tcgCache = "128 MB",
             multiThreadedTcg = false,
             machineType = "pc",
             diskInterface = "IDE",
@@ -141,7 +141,7 @@ object RedBoxOsPresetCatalog {
             ram = "2048 MB",
             cpuCores = "4 cores",
             cpuModel = "Skylake-Client",
-            tcgCache = "512 MB",
+            tcgCache = "256 MB",
             multiThreadedTcg = true,
             machineType = "q35",
             diskInterface = "VirtIO SCSI",
@@ -151,7 +151,7 @@ object RedBoxOsPresetCatalog {
             usbController = "XHCI",
             pointerMode = "Tablet",
             disableHpet = true,
-            virtioIoThread = true,
+            virtioIoThread = false,
             bigCorePinning = true,
             performancePreset = "Turbo"
         ),
@@ -179,6 +179,58 @@ object RedBoxOsPresetCatalog {
             performancePreset = "Compatibility"
         )
     )
+}
+
+data class SafeVmMemoryBudget(
+    val effectiveRamMb: Int,
+    val effectiveTcgCacheMb: Int,
+    val wasClamped: Boolean
+)
+
+/**
+ * Protects isolated :qemu VMs from Android lmkd SIGKILL ("VM unexpectedly stopped")
+ * and severe ZRAM swap lag by clamping guest RAM + TCG JIT cache to safe host headroom.
+ */
+object RedBoxMemoryGuard {
+    fun computeSafeBudget(
+        requestedRamMb: Int,
+        requestedTcgCacheMb: Int,
+        hostTotalRamMb: Int,
+        hostAvailRamMb: Int
+    ): SafeVmMemoryBudget {
+        val safeReqRam = requestedRamMb.coerceAtLeast(128)
+        val validReqTcg = when (requestedTcgCacheMb) {
+            128, 256, 512, 1024, 2048 -> requestedTcgCacheMb
+            else -> 256
+        }
+        if (hostTotalRamMb <= 0) {
+            val cappedTcg = minOf(validReqTcg, 256)
+            return SafeVmMemoryBudget(safeReqRam, cappedTcg, cappedTcg != validReqTcg)
+        }
+
+        val maxTcgMb = when {
+            hostTotalRamMb <= 4600 -> 128
+            hostTotalRamMb <= 9000 -> 256
+            else -> 512
+        }
+        val effectiveTcg = minOf(validReqTcg, maxTcgMb)
+
+        val maxProcessMb = maxOf(512, (hostTotalRamMb * 62) / 100)
+        val availCeilingMb = if (hostAvailRamMb > 0) {
+            maxOf(512, hostAvailRamMb + 768)
+        } else {
+            maxProcessMb
+        }
+        val safeTotalForVm = minOf(maxProcessMb, availCeilingMb)
+        val maxGuestRamMb = maxOf(256, safeTotalForVm - effectiveTcg - 256)
+        val effectiveRam = if (safeReqRam > maxGuestRamMb) {
+            maxOf(256, (maxGuestRamMb / 128) * 128)
+        } else {
+            safeReqRam
+        }
+        val wasClamped = effectiveRam != safeReqRam || effectiveTcg != validReqTcg
+        return SafeVmMemoryBudget(effectiveRam, effectiveTcg, wasClamped)
+    }
 }
 
 object RedBoxPortForwardValidator {

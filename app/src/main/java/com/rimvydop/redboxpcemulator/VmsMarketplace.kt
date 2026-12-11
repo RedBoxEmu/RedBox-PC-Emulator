@@ -49,12 +49,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 enum class MarketplaceCategory(
@@ -196,11 +198,11 @@ object RedBoxMarketplaceCatalog {
             baseRating = 4.8f,
             baseDownloads = 19540,
             shortSummary = "Classic open-source DOS operating system for retro games & apps",
-            description = "Official FreeDOS 1.3 LiveCD archive packed with classic DOS utilities, compilers, and retro games. Extract the ISO and boot using RedBox's MS-DOS / FreeDOS preset with Sound Blaster 16 audio.",
+            description = "Official FreeDOS 1.3 LiveCD archive packed with classic DOS utilities, compilers, and retro games. Use RedBox Marketplace 2.0's built-in 1-tap Extract ISO button and boot instantly with Sound Blaster 16 audio!",
             highlights = listOf(
                 "Authentic DOS Environment",
-                "Sound Blaster 16 Compatible",
-                "Runs Classic 80s/90s Software"
+                "1-Tap Built-in ZIP Extractor",
+                "Sound Blaster 16 Compatible"
             ),
             tags = listOf("DOS", "Retro OS", "Open Source", "SB16"),
             fileName = "FD13-LiveCD.zip",
@@ -210,6 +212,87 @@ object RedBoxMarketplaceCatalog {
             iconKey = "os_dos",
             defaultReviews = listOf(
                 MarketplaceReview("DosMaster", 5, "Dec 2026", "Instant boot with Atom N270 + SB16 preset!")
+            )
+        ),
+        MarketplaceItem(
+            id = "tinycore-pure64-15",
+            name = "TinyCorePure64 15 (64-bit ISO)",
+            developer = "TinyCore Project",
+            category = MarketplaceCategory.FREE_OS,
+            version = "15.x x64",
+            sizeLabel = "~32 MB",
+            targetOs = "x86_64 PC",
+            baseRating = 4.9f,
+            baseDownloads = 14820,
+            shortSummary = "Pure 64-bit 32 MB graphical Linux desktop that boots straight from ISO",
+            description = "The 64-bit x86_64 edition of TinyCore Linux with a fast FLTK desktop and modern 64-bit kernel. Download and tap 'Create Instant Live VM' to boot in seconds with zero hard disk image required!",
+            highlights = listOf(
+                "Pure x86_64 64-bit Desktop",
+                "Instant LiveCD Boot (No Disk)",
+                "Tiny 32 MB Download"
+            ),
+            tags = listOf("Bootable ISO", "Linux", "x86_64", "GUI", "v1.5"),
+            fileName = "TinyCorePure64-current.iso",
+            downloadUrl = "https://distro.ibiblio.org/tinycorelinux/15.x/x86_64/release/TinyCorePure64-current.iso",
+            isIso = true,
+            accentHex = 0xFF00838F,
+            iconKey = "os_linux",
+            defaultReviews = listOf(
+                MarketplaceReview("Core64", 5, "Dec 2026", "Tapped Create Live VM and hit the desktop in 10 seconds flat!")
+            )
+        ),
+        MarketplaceItem(
+            id = "slitaz-core64",
+            name = "SliTaz Rolling Core64 (Desktop)",
+            developer = "SliTaz GNU/Linux",
+            category = MarketplaceCategory.FREE_OS,
+            version = "Rolling x64",
+            sizeLabel = "~58 MB",
+            targetOs = "x86_64 PC",
+            baseRating = 4.8f,
+            baseDownloads = 11960,
+            shortSummary = "Complete 58 MB Openbox desktop with web browser, editor & tools",
+            description = "SliTaz Rolling Core64 packs an entire lightweight desktop environment (Openbox + PCManFM + browser + networking tools) into a 58 MB bootable ISO. Runs super smoothly with RedBox RGE v2.2!",
+            highlights = listOf(
+                "Full Openbox Desktop in 58 MB",
+                "Browser & Apps Included",
+                "1-Tap LiveCD VM Ready"
+            ),
+            tags = listOf("Bootable ISO", "Linux", "Desktop", "Light", "v1.5"),
+            fileName = "slitaz-rolling-core64.iso",
+            downloadUrl = "https://mirror.slitaz.org/iso/rolling/slitaz-rolling-core64.iso",
+            isIso = true,
+            accentHex = 0xFF558B2F,
+            iconKey = "os_linux",
+            defaultReviews = listOf(
+                MarketplaceReview("Lukas", 5, "Dec 2026", "Shockingly full desktop for 58 MB! Runs great at 1280x720.")
+            )
+        ),
+        MarketplaceItem(
+            id = "reactos-0-4-15-live",
+            name = "ReactOS 0.4.15 LiveCD (Win32)",
+            developer = "ReactOS Project",
+            category = MarketplaceCategory.FREE_OS,
+            version = "0.4.15",
+            sizeLabel = "~82 MB",
+            targetOs = "x86 Win32",
+            baseRating = 4.7f,
+            baseDownloads = 26410,
+            shortSummary = "Open-source Windows-compatible OS — runs classic Win32 apps & EXE",
+            description = "ReactOS is a free, open-source operating system engineered for binary compatibility with Windows XP/2003 applications and drivers. Download, tap 'Extract Bootable ISO', and launch directly via 'Create Instant Live VM'!",
+            highlights = listOf(
+                "Free Windows-Compatible OS",
+                "1-Tap Built-in ZIP Extractor",
+                "Classic Win32 Desktop & Apps"
+            ),
+            tags = listOf("ReactOS", "Win32", "Open Source", "LiveCD", "v1.5"),
+            fileName = "ReactOS-0.4.15-x86-live.zip",
+            downloadUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.15/ReactOS-0.4.15-release-1-gdbb43bbaeb2-x86-live.zip/download",
+            isIso = false,
+            accentHex = 0xFF0277BD,
+            iconKey = "os_dos",
+            defaultReviews = listOf(
+                MarketplaceReview("Win32Fan", 5, "Dec 2026", "Extracted ISO right inside RedBox and booted to the ReactOS desktop!")
             )
         ),
 
@@ -684,6 +767,58 @@ object RedBoxMarketplaceCatalog {
         }
         return resolved.toString()
     }
+
+    /**
+     * SourceForge serves an HTML interstitial or HTTP 403 to generic browser UAs;
+     * using Wget UA receives the direct binary file cleanly.
+     */
+    fun resolveUserAgentForUrl(url: String): String {
+        return if (url.contains("sourceforge.net", ignoreCase = true)) {
+            "Wget/1.21"
+        } else {
+            "Mozilla/5.0 (Linux; Android) RedBox-PC-Emulator/1.5.0"
+        }
+    }
+
+    /**
+     * Extracts the largest .iso file from a downloaded Free OS ZIP archive (e.g. FreeDOS / ReactOS)
+     * into destDir with zip-slip path safety. Returns the extracted ISO File, or null if none found.
+     */
+    fun extractIsoFromZip(zipFile: File, destDir: File): File? {
+        if (!zipFile.exists() || !zipFile.isFile) return null
+        destDir.mkdirs()
+        var bestIso: File? = null
+        var bestSize = -1L
+        val buffer = ByteArray(64 * 1024)
+        ZipInputStream(FileInputStream(zipFile).buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name.endsWith(".iso", ignoreCase = true)) {
+                    val safeName = File(entry.name).name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val outFile = File(destDir, safeName)
+                    val canonicalDest = destDir.canonicalPath
+                    if (outFile.canonicalPath.startsWith(canonicalDest)) {
+                        var written = 0L
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read == -1) break
+                                fos.write(buffer, 0, read)
+                                written += read
+                            }
+                        }
+                        if (written > bestSize) {
+                            bestSize = written
+                            bestIso = outFile
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return bestIso
+    }
 }
 
 private object MarketplaceStorePrefs {
@@ -765,7 +900,10 @@ private fun marketplaceIconFor(key: String): ImageVector = when (key) {
 @Composable
 fun RedBoxVmsMarketplaceScreen(
     modifier: Modifier = Modifier,
-    profileName: String = "RedBox User"
+    profileName: String = "RedBox User",
+    savedVMs: List<VMModel> = emptyList(),
+    onMountIsoOnVm: (Int, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onCreateVmWithIso: (MarketplaceItem, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -774,13 +912,15 @@ fun RedBoxVmsMarketplaceScreen(
     var selectedCategory by remember { mutableStateOf(MarketplaceCategory.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedItem by remember { mutableStateOf<MarketplaceItem?>(null) }
+    var showCleanerDialog by remember { mutableStateOf(false) }
 
-    // Download tracking per item
+    // Download & extract tracking per item
     val downloadProgress = remember { mutableStateMapOf<String, Float>() }
     val downloadStatusText = remember { mutableStateMapOf<String, String>() }
     val downloadJobs = remember { mutableMapOf<String, Job>() }
     val extraDownloadCounts = remember { mutableStateMapOf<String, Int>() }
     val downloadedFilesVersion = remember { mutableIntStateOf(0) }
+    val extractingItemIds = remember { mutableStateListOf<String>() }
 
     // Load persisted extra download counts once
     LaunchedEffect(Unit) {
@@ -795,11 +935,61 @@ fun RedBoxVmsMarketplaceScreen(
 
     fun downloadedFileFor(item: MarketplaceItem): File = File(downloadsDir, item.fileName)
 
+    fun extractedDirFor(item: MarketplaceItem): File = File(downloadsDir, "extracted_${item.id}")
+
+    fun resolvedIsoFileFor(item: MarketplaceItem): File? {
+        downloadedFilesVersion.intValue
+        if (item.isIso) {
+            val direct = downloadedFileFor(item)
+            return if (direct.exists() && direct.length() > 0L) direct else null
+        }
+        if (item.fileName.endsWith(".zip", ignoreCase = true)) {
+            val extDir = extractedDirFor(item)
+            if (extDir.exists() && extDir.isDirectory) {
+                return extDir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".iso", ignoreCase = true) && it.length() > 0L }
+                    ?.maxByOrNull { it.length() }
+            }
+        }
+        return null
+    }
+
     fun isItemDownloaded(item: MarketplaceItem): Boolean {
         // Read version state to trigger recomposition when downloads complete
         downloadedFilesVersion.intValue
         val f = downloadedFileFor(item)
         return f.exists() && f.length() > 0L
+    }
+
+    fun extractIsoForItem(item: MarketplaceItem) {
+        if (item.id in extractingItemIds) return
+        val zipFile = downloadedFileFor(item)
+        if (!zipFile.exists()) {
+            Toast.makeText(context, "Download the ZIP archive first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        extractingItemIds.add(item.id)
+        scope.launch {
+            val extracted = withContext(Dispatchers.IO) {
+                try {
+                    RedBoxMarketplaceCatalog.extractIsoFromZip(zipFile, extractedDirFor(item))
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            extractingItemIds.remove(item.id)
+            downloadedFilesVersion.intValue++
+            if (extracted != null) {
+                RedBoxSupportLog.add("Marketplace extracted ISO '${extracted.name}' from '${item.fileName}'")
+                Toast.makeText(
+                    context,
+                    "Extracted ${extracted.name}! Ready to Create Live VM or Mount.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(context, "No bootable .iso found inside archive", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun startDownload(item: MarketplaceItem) {
@@ -821,7 +1011,7 @@ fun RedBoxVmsMarketplaceScreen(
                             connectTimeout = 20_000
                             readTimeout = 60_000
                             instanceFollowRedirects = false
-                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) RedBox-PC-Emulator/1.4.0")
+                            setRequestProperty("User-Agent", RedBoxMarketplaceCatalog.resolveUserAgentForUrl(currentUrl))
                             setRequestProperty("Accept", "*/*")
                             setRequestProperty("Accept-Encoding", "identity")
                         }
@@ -1011,23 +1201,53 @@ fun RedBoxVmsMarketplaceScreen(
         }
     }
 
+    if (showCleanerDialog) {
+        MarketplaceDownloadsCleanerDialog(
+            downloadsDir = downloadsDir,
+            filesVersion = downloadedFilesVersion.intValue,
+            onFilesChanged = { downloadedFilesVersion.intValue++ },
+            onDismiss = { showCleanerDialog = false }
+        )
+    }
+
     AnimatedContent(
         targetState = selectedItem,
         transitionSpec = { fadeIn() togetherWith fadeOut() },
         label = "MarketplaceView"
     ) { activeItem ->
         if (activeItem != null) {
+            val isoFile = resolvedIsoFileFor(activeItem)
             MarketplaceDetailScreen(
                 modifier = modifier,
                 item = activeItem,
                 profileName = profileName,
                 totalDownloads = activeItem.baseDownloads + (extraDownloadCounts[activeItem.id] ?: 0),
                 isDownloaded = isItemDownloaded(activeItem),
+                isExtracting = activeItem.id in extractingItemIds,
+                resolvedIsoFile = isoFile,
+                savedVMs = savedVMs,
                 progress = downloadProgress[activeItem.id],
                 statusText = downloadStatusText[activeItem.id],
                 onBack = { selectedItem = null },
                 onDownload = { startDownload(activeItem) },
                 onCancel = { cancelDownload(activeItem) },
+                onExtractIso = { extractIsoForItem(activeItem) },
+                onMountIsoOnVm = { vmIdx, asDriver ->
+                    val f = isoFile
+                    if (f != null && f.exists()) {
+                        onMountIsoOnVm(vmIdx, f.absolutePath, f.name, asDriver)
+                    } else {
+                        Toast.makeText(context, "Download or extract the ISO first", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onCreateLiveVm = {
+                    val f = isoFile
+                    if (f != null && f.exists()) {
+                        onCreateVmWithIso(activeItem, f.absolutePath, f.name)
+                    } else {
+                        Toast.makeText(context, "Download or extract the ISO first", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onCopyToSharedFolder = { copyToSharedFolder(activeItem) },
                 onExportDownloads = { exportToDeviceDownloads(activeItem) }
             )
@@ -1041,10 +1261,134 @@ fun RedBoxVmsMarketplaceScreen(
                 extraDownloadCounts = extraDownloadCounts,
                 isItemDownloaded = { isItemDownloaded(it) },
                 activeDownloadProgress = downloadProgress,
+                onOpenCleaner = { showCleanerDialog = true },
                 onItemClick = { selectedItem = it }
             )
         }
     }
+}
+
+@Composable
+private fun MarketplaceDownloadsCleanerDialog(
+    downloadsDir: File,
+    filesVersion: Int,
+    onFilesChanged: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var localTick by remember { mutableIntStateOf(0) }
+    val allFiles = remember(filesVersion, localTick) {
+        downloadsDir.walkTopDown()
+            .filter { it.isFile && !it.name.endsWith(".part") }
+            .sortedByDescending { it.length() }
+            .toList()
+    }
+    val totalMb = remember(allFiles) {
+        allFiles.sumOf { it.length() } / (1024.0 * 1024.0)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RedBoxSurface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.CleaningServices, contentDescription = null, tint = RedBoxCyan)
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text("Marketplace Storage", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary, fontSize = 17.sp)
+                    Text(
+                        text = String.format(Locale.US, "%d file(s) • %.1f MB cached", allFiles.size, totalMb),
+                        fontSize = 11.sp,
+                        color = RedBoxTextSecondary
+                    )
+                }
+            }
+        },
+        text = {
+            if (allFiles.isEmpty()) {
+                Text(
+                    text = "No cached Marketplace downloads on this device.",
+                    fontSize = 13.sp,
+                    color = RedBoxTextSecondary
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    allFiles.forEach { file ->
+                        val sizeMb = file.length() / (1024.0 * 1024.0)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RedBoxSurfaceElevated,
+                            border = BorderStroke(1.dp, RedBoxCardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = file.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RedBoxTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f MB", sizeMb),
+                                        fontSize = 10.sp,
+                                        color = RedBoxTextSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        file.delete()
+                                        localTick++
+                                        onFilesChanged()
+                                        Toast.makeText(context, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        tint = RedBoxCrimson,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (allFiles.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        allFiles.forEach { it.delete() }
+                        downloadsDir.listFiles()?.filter { it.isDirectory }?.forEach { it.deleteRecursively() }
+                        localTick++
+                        onFilesChanged()
+                        Toast.makeText(context, "Cleared Marketplace cache", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Clear All", color = RedBoxCrimson, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = RedBoxTextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1057,6 +1401,7 @@ private fun MarketplaceBrowseScreen(
     extraDownloadCounts: Map<String, Int>,
     isItemDownloaded: (MarketplaceItem) -> Boolean,
     activeDownloadProgress: Map<String, Float>,
+    onOpenCleaner: () -> Unit,
     onItemClick: (MarketplaceItem) -> Unit
 ) {
     val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
@@ -1112,15 +1457,23 @@ private fun MarketplaceBrowseScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "RedBox VMs Marketplace",
-                            fontSize = 20.sp,
+                            text = "RedBox Marketplace 2.0",
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = RedBoxTextPrimary
                         )
                         Text(
-                            text = "Drivers • Retro Games • Old Firefox • PC Apps",
+                            text = "Free OS • Drivers • Retro Games • Old Firefox • Apps",
                             fontSize = 11.sp,
                             color = RedBoxTextSecondary
+                        )
+                    }
+                    IconButton(onClick = onOpenCleaner) {
+                        Icon(
+                            imageVector = Icons.Filled.CleaningServices,
+                            contentDescription = "Manage Downloads Storage",
+                            tint = RedBoxTextSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Surface(
@@ -1584,17 +1937,109 @@ private fun MarketplaceDetailScreen(
     profileName: String,
     totalDownloads: Int,
     isDownloaded: Boolean,
+    isExtracting: Boolean,
+    resolvedIsoFile: File?,
+    savedVMs: List<VMModel>,
     progress: Float?,
     statusText: String?,
     onBack: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onExtractIso: () -> Unit,
+    onMountIsoOnVm: (Int, Boolean) -> Unit,
+    onCreateLiveVm: () -> Unit,
     onCopyToSharedFolder: () -> Unit,
     onExportDownloads: () -> Unit
 ) {
     val context = LocalContext.current
     val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
     val accent = Color(item.accentHex)
+
+    var showMountDialog by remember { mutableStateOf(false) }
+    var mountAsDriverIso by remember(item.id) { mutableStateOf(item.category == MarketplaceCategory.DRIVERS) }
+
+    if (showMountDialog && resolvedIsoFile != null) {
+        AlertDialog(
+            onDismissRequest = { showMountDialog = false },
+            containerColor = RedBoxSurface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Album, contentDescription = null, tint = RedBoxCyan)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Mount ISO on VM", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "ISO: ${resolvedIsoFile.name}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RedBoxCyan
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !mountAsDriverIso,
+                            onClick = { mountAsDriverIso = false },
+                            label = { Text("Primary ISO (CD 1)", fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = mountAsDriverIso,
+                            onClick = { mountAsDriverIso = true },
+                            label = { Text("Driver ISO (CD 2)", fontSize = 11.sp) }
+                        )
+                    }
+                    if (savedVMs.isEmpty()) {
+                        Text(
+                            text = "No saved VMs yet. Use 'Create Instant Live VM' or create a VM first!",
+                            fontSize = 12.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            savedVMs.forEachIndexed { idx, vm ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onMountIsoOnVm(idx, mountAsDriverIso)
+                                            showMountDialog = false
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = RedBoxSurfaceElevated,
+                                    border = BorderStroke(1.dp, RedBoxCardBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Filled.Computer, null, tint = playGreen, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(vm.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                                            Text("${vm.architecture} • ${vm.ram} • ${vm.diskInterface}", fontSize = 11.sp, color = RedBoxTextSecondary)
+                                        }
+                                        Icon(Icons.Filled.ChevronRight, null, tint = RedBoxTextMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showMountDialog = false }) {
+                    Text("Close", color = RedBoxTextSecondary)
+                }
+            }
+        )
+    }
 
     var userReviews by remember(item.id) {
         mutableStateOf(MarketplaceStorePrefs.getUserReviews(context, item.id))
@@ -1853,38 +2298,119 @@ private fun MarketplaceDetailScreen(
                     }
                 }
             } else if (isDownloaded) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                val isZippedFreeOs = item.category == MarketplaceCategory.FREE_OS &&
+                    item.fileName.endsWith(".zip", ignoreCase = true)
+
+                // Marketplace 2.0: Built-in 1-tap ZIP ISO Extractor for FreeDOS / ReactOS
+                if (isZippedFreeOs && resolvedIsoFile == null) {
                     Button(
-                        onClick = if (item.isIso) onExportDownloads else onCopyToSharedFolder,
+                        onClick = onExtractIso,
+                        enabled = !isExtracting,
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(25.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCyan)
+                    ) {
+                        if (isExtracting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.Black
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Extracting Bootable ISO...", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        } else {
+                            Icon(Icons.Filled.FolderZip, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Extract Bootable ISO (1-Tap)", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                // Marketplace 2.0: 1-Tap Instant Live VM & Mount on Existing VM for any ready ISO
+                if (resolvedIsoFile != null) {
+                    if (item.category == MarketplaceCategory.FREE_OS) {
+                        Button(
+                            onClick = onCreateLiveVm,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                            shape = RoundedCornerShape(25.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Create Instant Live VM", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Button(
+                        onClick = { showMountDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = playGreen)
                     ) {
-                        Icon(
-                            imageVector = if (item.isIso) Icons.Filled.SaveAlt else Icons.Filled.FolderShared,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Filled.Album, null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (item.isIso) "Save ISO to Downloads" else "Send to VM Shared Folder",
+                            text = if (item.category == MarketplaceCategory.DRIVERS) "Mount as Driver ISO on VM..." else "Mount ISO on Existing VM...",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                } else if (!isZippedFreeOs) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onCopyToSharedFolder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = playGreen)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderShared,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Send to VM Shared Folder",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    OutlinedButton(
+                        onClick = if (item.isIso) onExportDownloads else onCopyToSharedFolder,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, RedBoxCardBorder)
+                    ) {
+                        Text(
+                            text = if (item.isIso) "Save to Downloads" else "Shared Folder",
+                            fontSize = 12.sp,
+                            color = RedBoxTextPrimary
+                        )
+                    }
                     OutlinedButton(
                         onClick = if (item.isIso) onCopyToSharedFolder else onExportDownloads,
                         modifier = Modifier.weight(1f),
@@ -1892,20 +2418,22 @@ private fun MarketplaceDetailScreen(
                         border = BorderStroke(1.dp, RedBoxCardBorder)
                     ) {
                         Text(
-                            text = if (item.isIso) "Copy to Shared Folder" else "Save to Downloads",
+                            text = if (item.isIso) "Shared Folder" else "Save Downloads",
                             fontSize = 12.sp,
                             color = RedBoxTextPrimary
                         )
                     }
-                    OutlinedButton(
-                        onClick = onDownload,
-                        shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, RedBoxCardBorder)
-                    ) {
-                        Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp), tint = RedBoxTextSecondary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Redownload", fontSize = 12.sp, color = RedBoxTextSecondary)
-                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, RedBoxCardBorder)
+                ) {
+                    Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp), tint = RedBoxTextSecondary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Redownload (${item.fileName})", fontSize = 12.sp, color = RedBoxTextSecondary)
                 }
             } else {
                 Button(

@@ -20,7 +20,7 @@ data class VMModel(
     val performancePreset: String = "Balanced",
     val cpuModel: String = "Default",
     val cpuFlags: String = "",
-    val tcgCache: String = "512 MB",
+    val tcgCache: String = "256 MB",
     val multiThreadedTcg: Boolean = true,
     val machineType: String = "pc",
 
@@ -50,11 +50,24 @@ data class VMModel(
     val firmwareMode: String = "Legacy BIOS",
     val highPriority: Boolean = true,
 
-    // v1.4.0 Performance & Control Upgrades (backward-compatible defaults)
+    // v1.4.2 Performance & Control Upgrades (backward-compatible safe defaults)
     val usbController: String = "XHCI",          // "XHCI" (USB 3.0 event-driven) or "UHCI" (Legacy USB 1.1)
-    val pointerMode: String = "Tablet",          // "Tablet" (Direct Touch + Trackpad) or "Mouse" (Relative only)
-    val disableHpet: Boolean = true,             // -machine ...,hpet=off for faster Windows TCG
-    val virtioIoThread: Boolean = true,          // Dedicated disk iothread for VirtIO Block / SCSI
-    val bigCorePinning: Boolean = true,          // Big.LITTLE performance core affinity + ADPF
-    val portForwards: String = ""                // SLIRP hostfwd rules e.g. "tcp:2222-22,tcp:8080-80"
+    val pointerMode: String = "Tablet",          // "Tablet" (Direct Touch + Virtual Trackpad) or "Mouse"
+    val disableHpet: Boolean = false,            // Optional -machine ...,hpet=off (best for Linux/1-core)
+    val virtioIoThread: Boolean = false,         // Optional experimental VirtIO iothread (aio=threads already async)
+    val bigCorePinning: Boolean = true,          // EAS Turbo scheduling + gentle thread priority
+    val portForwards: String = "",               // SLIRP hostfwd rules e.g. "tcp:2222-22,tcp:8080-80"
+
+    // v1.5.0 Hardware, Optimization & Workspace Upgrades (backward-compatible defaults)
+    val displayResolution: String = "Auto",      // "Auto", "800x600", "1024x768", "1280x720", "1366x768", "1920x1080"
+    val vramMb: Int = 32,                        // 16, 32, or 64 MB guest display VRAM
+    val diskCacheMode: String = "Writeback",     // "Writeback" (Safe) or "Turbo (No-Flush)" (2x-4x faster SAF I/O)
+    val bootMenu: Boolean = false,               // -boot menu=on (interactive Esc/F12 BIOS boot menu)
+    val virtioBalloon: Boolean = false,          // -device virtio-balloon-pci (reclaim unused guest RAM)
+    val usbDriveImage: String = "",              // Virtual USB Flash Drive URI/path (usb-storage)
+    val usbDriveImageName: String = "",          // Virtual USB Flash Drive display name
+    val notes: String = "",                      // Per-VM user notes (keys, SSH commands, setup notes)
+    val isFavorite: Boolean = false,             // Pin favorite VMs to top of Library
+    val lastRunEpochMs: Long = 0L,               // Last boot timestamp (ms)
+    val totalRuntimeSeconds: Long = 0L           // Total accumulated VM runtime (seconds)
 )

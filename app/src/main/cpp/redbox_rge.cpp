@@ -6,7 +6,7 @@
 #include <android/bitmap.h>
 #include <dlfcn.h>
 #include <pthread.h>
-#include <sched.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
@@ -15,7 +15,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
-#include <vector>
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -27,21 +26,25 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 /*
- * RGE v2 - RedBox Graphics Engine (v1.4.0)
+ * RGE v2.1 - RedBox Graphics Engine (v1.4.2 Stability & Zero-Lag Overhaul)
  *
- * Upgrades in v1.4.0:
- *   - Dirty-rectangle bounding box tracking (dpy_gfx_update x,y,w,h) paired with
- *     a persistent RGBA shadow framebuffer: only changed pixels run through
- *     ARM NEON BGRX->RGBA conversion (80-95% less CPU blit overhead on desktops!).
- *   - Real guest presentation FPS measurement (redbox_rge_get_fps).
- *   - Dynamic FPS cap (redbox_rge_set_refresh_rate) wired live from VM toolbar.
- *   - Automatic efficiency-core (LITTLE) affinity for the render thread on
- *     heterogeneous ARM64 SoCs so display blitting never preempts QEMU vCPUs.
+ * Key fixes & optimizations over v1.4.0:
+ *   1. Single-pass direct ARM NEON BGRX->RGBX blit straight into ANativeWindow_Buffer
+ *      (eliminates the redundant 8 MB shadow buffer allocation + second full-frame memcpy).
+ *   2. Strict frame pacing & update coalescing in rge_render_worker (default 33 ms / 30 FPS
+ *      for Auto, user-selectable 30/60/120 Hz): dozens of VGA scanline updates coalesce into
+ *      ONE present instead of spinning at 100% CPU and stalling SurfaceFlinger.
+ *   3. Lock-free QEMU hot path: rge_dpy_gfx_update never acquires a mutex when the render
+ *      thread is already awake, keeping QEMU's Big Lock (BQL) completely unblocked.
+ *   4. Crash-proof atomic dimensions: guest width/height are cached atomically inside
+ *      rge_dpy_gfx_switch (under BQL) so Java telemetry threads NEVER dereference QEMU's
+ *      DisplaySurface / pixman_image_t directly (eliminates SIGSEGV during mode switches).
+ *   5. Deadlock-free ANativeWindow refcounting: rge_window_mutex is released BEFORE calling
+ *      blocking ANativeWindow_lock / unlockAndPost so surface changes never stall :qemu.
  */
 
 namespace {
 
-// pixman format codes accepted without conversion by RGE
 constexpr uint32_t PIXMAN_X8R8G8B8 = 0x20020888u;
 constexpr uint32_t PIXMAN_A8R8G8B8 = 0x20028888u;
 
@@ -115,36 +118,29 @@ std::atomic_bool rge_active{false};
 std::atomic_bool rge_running{false};
 std::atomic_bool rge_registered{false};
 std::atomic_uint_fast64_t rge_generation{1};
-std::atomic_int rge_interval_ms{16};
+// Default 33 ms (~30 FPS) for Auto mode: cuts QEMU BQL VGA polling in half while keeping
+// desktop interaction crisp; user can override live to 30/60/120 Hz.
+std::atomic_int rge_interval_ms{33};
 std::atomic_int rge_measured_fps{0};
+std::atomic_int rge_cached_width{0};
+std::atomic_int rge_cached_height{0};
+std::atomic_bool rge_render_sleeping{false};
+std::atomic_int_fast64_t rge_last_activity_ms{0};
+std::atomic_bool rge_in_idle_mode{false};
 
-// Protects rge_surface (DisplaySurface lifetime is owned by QEMU).
+// Protects rge_surface pointer during QEMU mode switch vs render blit.
 pthread_mutex_t rge_surface_mutex = PTHREAD_MUTEX_INITIALIZER;
-// Protects rge_native_window.
+// Protects rge_native_window pointer ONLY (never held across ANativeWindow_lock!).
 pthread_mutex_t rge_window_mutex = PTHREAD_MUTEX_INITIALIZER;
-// Wakes the render thread.
+// Wakes the render thread only when idle.
 pthread_mutex_t rge_wake_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t rge_wake_cond = PTHREAD_COND_INITIALIZER;
-// Protects dirty bounding box accumulated by dpy_gfx_update.
-pthread_mutex_t rge_dirty_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-bool rge_dirty_full = true;
-bool rge_has_dirty = false;
-int rge_dirty_x0 = 0;
-int rge_dirty_y0 = 0;
-int rge_dirty_x1 = 0;
-int rge_dirty_y1 = 0;
-
-// Persistent RGBA shadow buffer owned exclusively by the RGE render thread.
-std::vector<uint8_t> rge_rgba_shadow;
-int rge_shadow_w = 0;
-int rge_shadow_h = 0;
 
 void* rge_console = nullptr;
 void* rge_surface = nullptr;
 void* rge_bh = nullptr;
 alignas(16) unsigned char rge_timer_storage[256];
-bool rge_timer_armed = false;
+std::atomic_bool rge_timer_armed{false};
 
 ANativeWindow* rge_native_window = nullptr;
 int rge_window_w = 0;
@@ -164,52 +160,28 @@ inline int64_t monotonic_ms() {
     return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
 }
 
-void pin_rge_thread_to_efficiency_cores() {
-    std::vector<std::pair<int, long>> cpuFreqs;
-    for (int cpu = 0; cpu < 32; ++cpu) {
-        char path[128];
-        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-        FILE* f = std::fopen(path, "r");
-        if (!f) continue;
-        long freq = 0;
-        if (std::fscanf(f, "%ld", &freq) == 1 && freq > 0) {
-            cpuFreqs.emplace_back(cpu, freq);
-        }
-        std::fclose(f);
-    }
-    if (cpuFreqs.size() < 6) {
-        return;
-    }
-    long minFreq = cpuFreqs[0].second;
-    long maxFreq = cpuFreqs[0].second;
-    for (const auto& entry : cpuFreqs) {
-        minFreq = std::min(minFreq, entry.second);
-        maxFreq = std::max(maxFreq, entry.second);
-    }
-    if (minFreq >= maxFreq) {
-        return;
-    }
-
-    cpu_set_t mask;
-    CPU_ZERO(&mask);
-    int littleCount = 0;
-    for (const auto& entry : cpuFreqs) {
-        if (entry.second == minFreq) {
-            CPU_SET(entry.first, &mask);
-            littleCount++;
-        }
-    }
-    if (littleCount >= 2) {
-        if (sched_setaffinity(0, sizeof(mask), &mask) == 0) {
-            LOGI("RGE v2 render thread pinned to %d efficiency cores (minFreq=%ld kHz)", littleCount, minFreq);
-        }
-    }
-}
-
-inline void convert_bgrx_to_rgba_row(const uint8_t* src, uint8_t* dst, int count) {
+inline void convert_bgrx_to_rgba_row(const uint8_t* __restrict src, uint8_t* __restrict dst, int count) {
 #if defined(__ARM_NEON) || defined(__aarch64__)
     int i = 0;
     const uint8x16_t alpha16 = vdupq_n_u8(0xFF);
+    // v1.5.0: 2x unrolled 32-pixel ARM64 NEON loop for higher sustained memory throughput
+    for (; i <= count - 32; i += 32) {
+        __builtin_prefetch(src + i * 4 + 384, 0, 0);
+        uint8x16x4_t bgrx0 = vld4q_u8(src + i * 4);
+        uint8x16x4_t bgrx1 = vld4q_u8(src + (i + 16) * 4);
+        uint8x16x4_t rgba0;
+        rgba0.val[0] = bgrx0.val[2];
+        rgba0.val[1] = bgrx0.val[1];
+        rgba0.val[2] = bgrx0.val[0];
+        rgba0.val[3] = alpha16;
+        uint8x16x4_t rgba1;
+        rgba1.val[0] = bgrx1.val[2];
+        rgba1.val[1] = bgrx1.val[1];
+        rgba1.val[2] = bgrx1.val[0];
+        rgba1.val[3] = alpha16;
+        vst4q_u8(dst + i * 4, rgba0);
+        vst4q_u8(dst + (i + 16) * 4, rgba1);
+    }
     for (; i <= count - 16; i += 16) {
         uint8x16x4_t bgrx = vld4q_u8(src + i * 4);
         uint8x16x4_t rgba;
@@ -235,7 +207,15 @@ inline void convert_bgrx_to_rgba_row(const uint8_t* src, uint8_t* dst, int count
 #endif
 }
 
-void rge_wake_render() {
+inline void rge_wake_render_if_sleeping() {
+    if (rge_render_sleeping.load(std::memory_order_acquire)) {
+        pthread_mutex_lock(&rge_wake_mutex);
+        pthread_cond_signal(&rge_wake_cond);
+        pthread_mutex_unlock(&rge_wake_mutex);
+    }
+}
+
+void rge_wake_render_force() {
     pthread_mutex_lock(&rge_wake_mutex);
     pthread_cond_signal(&rge_wake_cond);
     pthread_mutex_unlock(&rge_wake_mutex);
@@ -262,44 +242,43 @@ bool rge_surface_info_locked(int* w, int* h, int* stride, const uint8_t** data) 
     return *w > 0 && *h > 0 && *stride > 0 && *data != nullptr;
 }
 
-// ---------------- QEMU main-loop callbacks (must stay fast) ----------------
+// ---------------- QEMU main-loop callbacks (lock-free / ultra-fast) ----------------
 
-void rge_dpy_gfx_update(void*, int x, int y, int w, int h) {
-    if (w > 0 && h > 0) {
-        pthread_mutex_lock(&rge_dirty_mutex);
-        if (!rge_dirty_full) {
-            if (!rge_has_dirty) {
-                rge_dirty_x0 = x;
-                rge_dirty_y0 = y;
-                rge_dirty_x1 = x + w;
-                rge_dirty_y1 = y + h;
-                rge_has_dirty = true;
-            } else {
-                rge_dirty_x0 = std::min(rge_dirty_x0, x);
-                rge_dirty_y0 = std::min(rge_dirty_y0, y);
-                rge_dirty_x1 = std::max(rge_dirty_x1, x + w);
-                rge_dirty_y1 = std::max(rge_dirty_y1, y + h);
-            }
-        }
-        pthread_mutex_unlock(&rge_dirty_mutex);
+void rge_dpy_gfx_update(void*, int, int, int, int) {
+    if (!rge_running.load(std::memory_order_relaxed)) {
+        return;
     }
-    rge_generation.fetch_add(1, std::memory_order_relaxed);
-    rge_wake_render();
+    // Pure atomic bump — never blocks QEMU's BQL on mutexes during VGA bursts!
+    rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+    rge_in_idle_mode.store(false, std::memory_order_relaxed);
+    rge_generation.fetch_add(1, std::memory_order_release);
+    rge_wake_render_if_sleeping();
 }
 
 void rge_dpy_gfx_switch(void*, void* new_surface) {
+    int newW = 0;
+    int newH = 0;
     pthread_mutex_lock(&rge_surface_mutex);
     rge_surface = new_surface;
+    if (new_surface) {
+        int stride = 0;
+        const uint8_t* data = nullptr;
+        if (!rge_surface_info_locked(&newW, &newH, &stride, &data)) {
+            newW = 0;
+            newH = 0;
+        }
+    }
     pthread_mutex_unlock(&rge_surface_mutex);
 
-    pthread_mutex_lock(&rge_dirty_mutex);
-    rge_dirty_full = true;
-    rge_has_dirty = false;
-    pthread_mutex_unlock(&rge_dirty_mutex);
-
-    rge_window_dirty.store(true);
-    rge_generation.fetch_add(1, std::memory_order_relaxed);
-    rge_wake_render();
+    rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+    rge_in_idle_mode.store(false, std::memory_order_relaxed);
+    rge_cached_width.store(newW, std::memory_order_relaxed);
+    rge_cached_height.store(newH, std::memory_order_relaxed);
+    rge_window_dirty.store(true, std::memory_order_release);
+    rge_generation.fetch_add(1, std::memory_order_release);
+    if (rge_running.load(std::memory_order_relaxed)) {
+        rge_wake_render_force();
+    }
 }
 
 bool rge_dpy_gfx_check_format(void*, uint32_t format) {
@@ -318,15 +297,24 @@ RgeDisplayChangeListenerOps rge_ops = {
 RgeDisplayChangeListener rge_dcl = {};
 
 void rge_timer_cb(void*) {
-    if (!rge_running.load(std::memory_order_relaxed)) {
+    if (!rge_running.load(std::memory_order_relaxed) ||
+        !rge_timer_armed.load(std::memory_order_acquire)) {
         return;
     }
     if (rge_console && fn_hw_update) {
         fn_hw_update(rge_console);
     }
-    if (fn_timer_mod && fn_clock_get_ns) {
+    if (rge_timer_armed.load(std::memory_order_acquire) && fn_timer_mod && fn_clock_get_ns) {
         int64_t now_ms = fn_clock_get_ns(QEMU_CLOCK_REALTIME) / SCALE_MS;
-        fn_timer_mod(rge_timer_storage, now_ms + rge_interval_ms.load(std::memory_order_relaxed));
+        int baseInterval = std::max(8, rge_interval_ms.load(std::memory_order_relaxed));
+        // v1.5.0 RGE v2.2 Adaptive Idle Throttling:
+        // When guest display & user input have been idle > 600 ms, ease VGA polling
+        // down to 125 ms (8 Hz) to free QEMU BQL cycles & reduce heat; snaps back immediately on activity!
+        int64_t lastAct = rge_last_activity_ms.load(std::memory_order_relaxed);
+        int64_t idleMs = (lastAct > 0) ? (monotonic_ms() - lastAct) : 0;
+        int effectiveInterval = (idleMs > 600) ? std::max(baseInterval, 125) : baseInterval;
+        rge_in_idle_mode.store(effectiveInterval > baseInterval, std::memory_order_relaxed);
+        fn_timer_mod(rge_timer_storage, now_ms + effectiveInterval);
     }
 }
 
@@ -362,9 +350,19 @@ void rge_setup_bh_cb(void*) {
 
     if (fn_console_surface) {
         void* s = fn_console_surface(con);
+        int w = 0, h = 0, stride = 0;
+        const uint8_t* data = nullptr;
         pthread_mutex_lock(&rge_surface_mutex);
-        if (s) rge_surface = s;
+        if (s) {
+            rge_surface = s;
+            if (!rge_surface_info_locked(&w, &h, &stride, &data)) {
+                w = 0;
+                h = 0;
+            }
+        }
         pthread_mutex_unlock(&rge_surface_mutex);
+        rge_cached_width.store(w, std::memory_order_relaxed);
+        rge_cached_height.store(h, std::memory_order_relaxed);
     }
 
     if (fn_timer_init_full && fn_timer_mod && fn_clock_get_ns) {
@@ -372,19 +370,16 @@ void rge_setup_bh_cb(void*) {
         fn_timer_init_full(rge_timer_storage, nullptr, QEMU_CLOCK_REALTIME, SCALE_MS, 0,
                            rge_timer_cb, nullptr);
         int64_t now_ms = fn_clock_get_ns(QEMU_CLOCK_REALTIME) / SCALE_MS;
+        rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+        rge_in_idle_mode.store(false, std::memory_order_relaxed);
         fn_timer_mod(rge_timer_storage, now_ms + rge_interval_ms.load());
-        rge_timer_armed = true;
+        rge_timer_armed.store(true, std::memory_order_release);
     }
 
-    pthread_mutex_lock(&rge_dirty_mutex);
-    rge_dirty_full = true;
-    rge_has_dirty = false;
-    pthread_mutex_unlock(&rge_dirty_mutex);
-
     rge_registered.store(true);
-    rge_window_dirty.store(true);
-    rge_wake_render();
-    LOGI("RGE v2 listener + %d ms refresh timer registered on QEMU main loop (console=%p)",
+    rge_window_dirty.store(true, std::memory_order_release);
+    rge_wake_render_force();
+    LOGI("RGE v2.2 listener + %d ms refresh timer registered on QEMU main loop (console=%p)",
          rge_interval_ms.load(), con);
 }
 
@@ -406,54 +401,60 @@ void* rge_setup_worker(void*) {
         fn_bh_schedule(rge_bh);
         usleep(50000);
     }
-    LOGI("RGE v2 setup worker finished (registered=%d)", rge_registered.load() ? 1 : 0);
+    LOGI("RGE v2.1 setup worker finished (registered=%d)", rge_registered.load() ? 1 : 0);
     return nullptr;
 }
 
-// ---------------- Render thread: all Android presentation ----------------
+// ---------------- Render thread: single-pass paced direct NEON blit ----------------
 
 bool rge_render_frame() {
+    // Acquire a refcounted ANativeWindow handle and release rge_window_mutex IMMEDIATELY
+    // so Surface changes on :qemu's main thread never block behind ANativeWindow_lock.
+    ANativeWindow* window = nullptr;
+    int lastWinW = 0;
+    int lastWinH = 0;
     pthread_mutex_lock(&rge_window_mutex);
-    ANativeWindow* window = rge_native_window;
+    if (rge_native_window) {
+        window = rge_native_window;
+        ANativeWindow_acquire(window);
+        lastWinW = rge_window_w;
+        lastWinH = rge_window_h;
+    }
+    pthread_mutex_unlock(&rge_window_mutex);
+
     if (!window) {
-        pthread_mutex_unlock(&rge_window_mutex);
         return false;
     }
 
-    int sw = 0, sh = 0, stride = 0;
-    const uint8_t* data = nullptr;
-    pthread_mutex_lock(&rge_surface_mutex);
-    bool ok = rge_surface_info_locked(&sw, &sh, &stride, &data);
-    pthread_mutex_unlock(&rge_surface_mutex);
-    if (!ok) {
-        pthread_mutex_unlock(&rge_window_mutex);
-        return false;
+    int sw = rge_cached_width.load(std::memory_order_relaxed);
+    int sh = rge_cached_height.load(std::memory_order_relaxed);
+    if (sw <= 0 || sh <= 0) {
+        int stride = 0;
+        const uint8_t* data = nullptr;
+        pthread_mutex_lock(&rge_surface_mutex);
+        bool ok = rge_surface_info_locked(&sw, &sh, &stride, &data);
+        pthread_mutex_unlock(&rge_surface_mutex);
+        if (!ok) {
+            ANativeWindow_release(window);
+            return false;
+        }
+        rge_cached_width.store(sw, std::memory_order_relaxed);
+        rge_cached_height.store(sh, std::memory_order_relaxed);
     }
 
-    bool geometryChanged = rge_window_dirty.load() || sw != rge_window_w || sh != rge_window_h;
+    bool geometryChanged = rge_window_dirty.load(std::memory_order_acquire) ||
+                           sw != lastWinW || sh != lastWinH;
     if (geometryChanged) {
         ANativeWindow_setBuffersGeometry(window, sw, sh, WINDOW_FORMAT_RGBX_8888);
-        rge_window_w = sw;
-        rge_window_h = sh;
-        rge_window_dirty.store(false);
-        LOGI("RGE v2 window geometry -> %dx%d", sw, sh);
+        pthread_mutex_lock(&rge_window_mutex);
+        if (rge_native_window == window) {
+            rge_window_w = sw;
+            rge_window_h = sh;
+            rge_window_dirty.store(false, std::memory_order_release);
+        }
+        pthread_mutex_unlock(&rge_window_mutex);
+        LOGI("RGE v2.1 window geometry -> %dx%d", sw, sh);
     }
-
-    // Snapshot & reset pending dirty rect
-    bool fullRedraw = geometryChanged;
-    int dx0 = 0, dy0 = 0, dx1 = sw, dy1 = sh;
-    pthread_mutex_lock(&rge_dirty_mutex);
-    if (rge_dirty_full || !rge_has_dirty) {
-        fullRedraw = true;
-    } else {
-        dx0 = std::clamp(rge_dirty_x0, 0, sw);
-        dy0 = std::clamp(rge_dirty_y0, 0, sh);
-        dx1 = std::clamp(rge_dirty_x1, dx0, sw);
-        dy1 = std::clamp(rge_dirty_y1, dy0, sh);
-    }
-    rge_dirty_full = false;
-    rge_has_dirty = false;
-    pthread_mutex_unlock(&rge_dirty_mutex);
 
     ANativeWindow_Buffer buffer;
     int lockResult = ANativeWindow_lock(window, &buffer, nullptr);
@@ -462,81 +463,55 @@ bool rge_render_frame() {
         if ((failures++ % 120) == 0) {
             LOGW("RGE ANativeWindow_lock failed: %d", lockResult);
         }
-        pthread_mutex_unlock(&rge_window_mutex);
-        usleep(8000);
+        ANativeWindow_release(window);
+        usleep(12000);
         return false;
     }
 
+    bool blitted = false;
+    int curW = 0, curH = 0, stride = 0;
+    const uint8_t* data = nullptr;
     pthread_mutex_lock(&rge_surface_mutex);
-    if (rge_surface_info_locked(&sw, &sh, &stride, &data)) {
-        const int copyW = std::min(sw, buffer.width);
-        const int copyH = std::min(sh, buffer.height);
-        const size_t shadowStride = static_cast<size_t>(copyW) * 4u;
-        const size_t shadowBytes = shadowStride * static_cast<size_t>(copyH);
+    if (rge_surface_info_locked(&curW, &curH, &stride, &data)) {
+        if (buffer.bits != nullptr && buffer.width > 0 && buffer.height > 0 && buffer.stride > 0) {
+            const int copyW = std::min(std::min(curW, buffer.width),
+                                       std::min(stride / 4, buffer.stride));
+            const int copyH = std::min(curH, buffer.height);
+            if (copyW > 0 && copyH > 0) {
+                uint8_t* dst = reinterpret_cast<uint8_t*>(buffer.bits);
+                const size_t dstStride = static_cast<size_t>(buffer.stride) * 4u;
 
-        if (rge_shadow_w != copyW || rge_shadow_h != copyH || rge_rgba_shadow.size() != shadowBytes) {
-            rge_rgba_shadow.resize(shadowBytes);
-            rge_shadow_w = copyW;
-            rge_shadow_h = copyH;
-            fullRedraw = true;
-        }
-
-        // Convert only the changed dirty rect into the persistent RGBA shadow buffer
-        if (fullRedraw) {
-            for (int y = 0; y < copyH; ++y) {
-                convert_bgrx_to_rgba_row(
-                        data + y * stride,
-                        rge_rgba_shadow.data() + static_cast<size_t>(y) * shadowStride,
-                        copyW
-                );
-            }
-        } else {
-            const int rx0 = std::clamp(dx0, 0, copyW);
-            const int ry0 = std::clamp(dy0, 0, copyH);
-            const int rx1 = std::clamp(dx1, rx0, copyW);
-            const int ry1 = std::clamp(dy1, ry0, copyH);
-            const int rectW = rx1 - rx0;
-            if (rectW > 0 && ry1 > ry0) {
-                for (int y = ry0; y < ry1; ++y) {
+                // Single-pass direct ARM NEON BGRX -> RGBX blit (zero shadow buffer, zero extra memcpy!)
+                for (int y = 0; y < copyH; ++y) {
                     convert_bgrx_to_rgba_row(
-                            data + y * stride + rx0 * 4,
-                            rge_rgba_shadow.data() + static_cast<size_t>(y) * shadowStride + static_cast<size_t>(rx0) * 4u,
-                            rectW
+                            data + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                            dst + static_cast<size_t>(y) * dstStride,
+                            copyW
                     );
                 }
-            }
-        }
-
-        // Fast contiguous copy to ANativeWindow surface buffer
-        uint8_t* dst = reinterpret_cast<uint8_t*>(buffer.bits);
-        const size_t dstStride = static_cast<size_t>(buffer.stride) * 4u;
-        if (dstStride == shadowStride) {
-            std::memcpy(dst, rge_rgba_shadow.data(), shadowBytes);
-        } else {
-            for (int y = 0; y < copyH; ++y) {
-                std::memcpy(
-                        dst + static_cast<size_t>(y) * dstStride,
-                        rge_rgba_shadow.data() + static_cast<size_t>(y) * shadowStride,
-                        shadowStride
-                );
+                blitted = true;
             }
         }
     }
     pthread_mutex_unlock(&rge_surface_mutex);
 
     ANativeWindow_unlockAndPost(window);
-    pthread_mutex_unlock(&rge_window_mutex);
-    return true;
+    ANativeWindow_release(window);
+    return blitted;
 }
 
 void* rge_render_worker(void*) {
-    pin_rge_thread_to_efficiency_cores();
-    LOGI("RGE v2 render thread started");
+    // Slightly lower priority than QEMU vCPU threads so presentation never preempts emulation,
+    // without hard-pinning to LITTLE cores (letting Android EAS schedule smoothly).
+    setpriority(PRIO_PROCESS, 0, 2);
+    LOGI("RGE v2.1 paced direct-NEON render thread started");
+
     uint64_t lastGen = 0;
     int fpsFrames = 0;
     int64_t fpsWindowStart = monotonic_ms();
+    int64_t lastPresentMs = 0;
 
-    while (rge_running.load()) {
+    while (rge_running.load(std::memory_order_relaxed)) {
         int64_t nowMs = monotonic_ms();
         if (nowMs - fpsWindowStart >= 1000) {
             int measured = static_cast<int>((fpsFrames * 1000LL) / std::max<int64_t>(1, nowMs - fpsWindowStart));
@@ -545,34 +520,50 @@ void* rge_render_worker(void*) {
             fpsWindowStart = nowMs;
         }
 
-        uint64_t gen = rge_generation.load(std::memory_order_relaxed);
-        if (gen == lastGen && !rge_window_dirty.load()) {
+        uint64_t gen = rge_generation.load(std::memory_order_acquire);
+        bool winDirty = rge_window_dirty.load(std::memory_order_acquire);
+
+        if (gen == lastGen && !winDirty) {
             pthread_mutex_lock(&rge_wake_mutex);
-            if (rge_generation.load() == lastGen && !rge_window_dirty.load() && rge_running.load()) {
+            rge_render_sleeping.store(true, std::memory_order_release);
+            if (rge_generation.load(std::memory_order_acquire) == lastGen &&
+                !rge_window_dirty.load(std::memory_order_acquire) &&
+                rge_running.load(std::memory_order_relaxed)) {
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 100 * 1000000L;
+                ts.tv_nsec += 120 * 1000000L;
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
                     ts.tv_nsec -= 1000000000L;
                 }
                 pthread_cond_timedwait(&rge_wake_cond, &rge_wake_mutex, &ts);
             }
+            rge_render_sleeping.store(false, std::memory_order_release);
             pthread_mutex_unlock(&rge_wake_mutex);
             continue;
         }
-        lastGen = gen;
+
+        // Strict frame pacing: coalesce multiple VGA updates within one interval into ONE present!
+        int targetIntervalMs = std::max(8, rge_interval_ms.load(std::memory_order_relaxed));
+        int64_t elapsedSincePresent = nowMs - lastPresentMs;
+        if (!winDirty && lastPresentMs > 0 && elapsedSincePresent < targetIntervalMs) {
+            int64_t sleepMs = targetIntervalMs - elapsedSincePresent;
+            if (sleepMs > 0 && sleepMs <= 100) {
+                usleep(static_cast<useconds_t>(sleepMs * 1000));
+            }
+            if (!rge_running.load(std::memory_order_relaxed)) break;
+        }
+
+        // Capture the latest generation AFTER pacing so all coalesced updates count as presented.
+        lastGen = rge_generation.load(std::memory_order_acquire);
         if (rge_render_frame()) {
             fpsFrames++;
+            lastPresentMs = monotonic_ms();
         }
     }
 
     rge_measured_fps.store(0, std::memory_order_relaxed);
-    rge_rgba_shadow.clear();
-    rge_rgba_shadow.shrink_to_fit();
-    rge_shadow_w = 0;
-    rge_shadow_h = 0;
-    LOGI("RGE v2 render thread exited");
+    LOGI("RGE v2.1 render thread exited");
     return nullptr;
 }
 
@@ -618,7 +609,7 @@ bool redbox_rge_init(void* qemu_handle) {
             fn_bh_new_full && fn_bh_schedule &&
             fn_timer_init_full && fn_timer_mod && fn_clock_get_ns;
 
-    LOGI("RGE v2 symbols: listener=%p hw_update=%p bh_new_full=%p bh_schedule=%p aio_ctx=%p "
+    LOGI("RGE v2.1 symbols: listener=%p hw_update=%p bh_new_full=%p bh_schedule=%p aio_ctx=%p "
          "timer_init=%p pixman_data=%p -> %s",
          fn_register_listener, fn_hw_update, fn_bh_new_full, fn_bh_schedule,
          fn_get_aio_context, fn_timer_init_full, fn_pix_data,
@@ -638,23 +629,32 @@ void redbox_rge_cleanup(void) {
 }
 
 void redbox_rge_set_surface(JNIEnv* env, jobject surface) {
-    pthread_mutex_lock(&rge_window_mutex);
-    if (rge_native_window) {
-        ANativeWindow_release(rge_native_window);
-        rge_native_window = nullptr;
-    }
+    ANativeWindow* oldWindow = nullptr;
+    ANativeWindow* newWindow = nullptr;
     if (surface != nullptr && env != nullptr) {
-        rge_native_window = ANativeWindow_fromSurface(env, surface);
-        LOGI("RGE v2 ANativeWindow %s (%p)", rge_native_window ? "acquired" : "FAILED",
-             rge_native_window);
-    } else {
-        LOGI("RGE v2 ANativeWindow cleared");
+        newWindow = ANativeWindow_fromSurface(env, surface);
     }
+
+    pthread_mutex_lock(&rge_window_mutex);
+    oldWindow = rge_native_window;
+    rge_native_window = newWindow;
     rge_window_w = 0;
     rge_window_h = 0;
-    rge_window_dirty.store(true);
+    rge_window_dirty.store(true, std::memory_order_release);
     pthread_mutex_unlock(&rge_window_mutex);
-    rge_wake_render();
+
+    if (oldWindow) {
+        ANativeWindow_release(oldWindow);
+    }
+
+    if (newWindow) {
+        LOGI("RGE v2.1 ANativeWindow acquired (%p)", newWindow);
+    } else if (surface != nullptr) {
+        LOGW("RGE v2.1 ANativeWindow_fromSurface FAILED");
+    } else {
+        LOGI("RGE v2.1 ANativeWindow cleared");
+    }
+    rge_wake_render_force();
 }
 
 void redbox_rge_start(void) {
@@ -662,18 +662,18 @@ void redbox_rge_start(void) {
         return;
     }
     rge_registered.store(false);
-    rge_window_dirty.store(true);
+    rge_timer_armed.store(false, std::memory_order_release);
+    rge_in_idle_mode.store(false, std::memory_order_relaxed);
+    rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+    rge_window_dirty.store(true, std::memory_order_release);
     rge_measured_fps.store(0, std::memory_order_relaxed);
-
-    pthread_mutex_lock(&rge_dirty_mutex);
-    rge_dirty_full = true;
-    rge_has_dirty = false;
-    pthread_mutex_unlock(&rge_dirty_mutex);
+    rge_cached_width.store(0, std::memory_order_relaxed);
+    rge_cached_height.store(0, std::memory_order_relaxed);
 
     if (pthread_create(&rge_render_thread, nullptr, rge_render_worker, nullptr) == 0) {
         rge_render_thread_started = true;
     } else {
-        LOGE("RGE v2: failed to start render thread");
+        LOGE("RGE v2.2: failed to start render thread");
     }
 
     if (fn_bh_new_full && fn_bh_schedule && fn_register_listener) {
@@ -681,16 +681,16 @@ void redbox_rge_start(void) {
             rge_setup_thread_started = true;
         }
     } else {
-        LOGE("RGE v2: required QEMU symbols missing; cannot attach display");
+        LOGE("RGE v2.2: required QEMU symbols missing; cannot attach display");
     }
-    LOGI("RGE v2 started (dirty-rect NEON shadow blitter, -display none, zero SDL)");
+    LOGI("RGE v2.2 started (paced direct NEON blit, %d ms target, zero shadow copy)", rge_interval_ms.load());
 }
 
 void redbox_rge_stop(void) {
     if (!rge_running.exchange(false)) {
         return;
     }
-    rge_wake_render();
+    rge_wake_render_force();
 
     if (rge_setup_thread_started) {
         pthread_join(rge_setup_thread, nullptr);
@@ -700,18 +700,21 @@ void redbox_rge_stop(void) {
         pthread_join(rge_render_thread, nullptr);
         rge_render_thread_started = false;
     }
-    if (rge_timer_armed && fn_timer_del) {
+    if (rge_timer_armed.exchange(false, std::memory_order_acq_rel) && fn_timer_del) {
         fn_timer_del(rge_timer_storage);
-        rge_timer_armed = false;
     }
 
     pthread_mutex_lock(&rge_surface_mutex);
     rge_surface = nullptr;
     pthread_mutex_unlock(&rge_surface_mutex);
     rge_console = nullptr;
+    rge_bh = nullptr;
+    rge_in_idle_mode.store(false, std::memory_order_relaxed);
     rge_registered.store(false);
     rge_measured_fps.store(0, std::memory_order_relaxed);
-    LOGI("RGE v2 stopped");
+    rge_cached_width.store(0, std::memory_order_relaxed);
+    rge_cached_height.store(0, std::memory_order_relaxed);
+    LOGI("RGE v2.2 stopped");
 }
 
 bool redbox_rge_is_active(void) {
@@ -720,25 +723,15 @@ bool redbox_rge_is_active(void) {
 
 void redbox_rge_set_active(bool active) {
     rge_active.store(active, std::memory_order_relaxed);
-    LOGI("RGE v2 active state set to %s", active ? "TRUE" : "FALSE");
+    LOGI("RGE v2.1 active state set to %s", active ? "TRUE" : "FALSE");
 }
 
 int redbox_rge_get_width(void) {
-    int w = 0, h = 0, s = 0;
-    const uint8_t* d = nullptr;
-    pthread_mutex_lock(&rge_surface_mutex);
-    bool ok = rge_surface_info_locked(&w, &h, &s, &d);
-    pthread_mutex_unlock(&rge_surface_mutex);
-    return ok ? w : 0;
+    return rge_cached_width.load(std::memory_order_relaxed);
 }
 
 int redbox_rge_get_height(void) {
-    int w = 0, h = 0, s = 0;
-    const uint8_t* d = nullptr;
-    pthread_mutex_lock(&rge_surface_mutex);
-    bool ok = rge_surface_info_locked(&w, &h, &s, &d);
-    pthread_mutex_unlock(&rge_surface_mutex);
-    return ok ? h : 0;
+    return rge_cached_height.load(std::memory_order_relaxed);
 }
 
 int redbox_rge_get_fps(void) {
@@ -758,26 +751,60 @@ int redbox_rge_copy_frame(void* dst, int dst_stride, int max_w, int max_h) {
     const uint8_t* data = nullptr;
     pthread_mutex_lock(&rge_surface_mutex);
     if (rge_surface_info_locked(&sw, &sh, &stride, &data)) {
-        const int copyW = std::min(sw, max_w);
+        const int copyW = std::min(std::min(sw, max_w), std::min(stride / 4, dst_stride / 4));
         const int copyH = std::min(sh, max_h);
-        uint8_t* out = reinterpret_cast<uint8_t*>(dst);
-        for (int y = 0; y < copyH; y++) {
-            convert_bgrx_to_rgba_row(data + y * stride, out + y * dst_stride, copyW);
+        if (copyW > 0 && copyH > 0) {
+            uint8_t* out = reinterpret_cast<uint8_t*>(dst);
+            for (int y = 0; y < copyH; y++) {
+                convert_bgrx_to_rgba_row(
+                        data + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                        out + static_cast<size_t>(y) * static_cast<size_t>(dst_stride),
+                        copyW
+                );
+            }
+            gen = static_cast<int>(rge_generation.load(std::memory_order_relaxed));
         }
-        gen = static_cast<int>(rge_generation.load(std::memory_order_relaxed));
     }
     pthread_mutex_unlock(&rge_surface_mutex);
     return gen;
 }
 
 void redbox_rge_set_refresh_rate(int hz) {
-    int effectiveHz = (hz <= 0) ? 60 : hz;
+    // Auto (0) -> 30 Hz (33 ms): smoothest balance of low BQL overhead and responsive desktop.
+    int effectiveHz = (hz <= 0) ? 30 : hz;
     if (effectiveHz < 15) effectiveHz = 15;
-    if (effectiveHz > 144) effectiveHz = 144;
+    if (effectiveHz > 120) effectiveHz = 120;
     int ms = 1000 / effectiveHz;
-    if (ms < 6) ms = 6;
+    if (ms < 8) ms = 8;
     rge_interval_ms.store(ms, std::memory_order_relaxed);
-    LOGI("RGE v2 refresh rate set to %d Hz (%d ms)", effectiveHz, ms);
+    LOGI("RGE v2.2 refresh rate set to %d Hz (%d ms)", effectiveHz, ms);
+}
+
+void redbox_rge_notify_input(void) {
+    rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+}
+
+void redbox_rge_kick_on_input(void) {
+    rge_last_activity_ms.store(monotonic_ms(), std::memory_order_relaxed);
+    if (!rge_running.load(std::memory_order_acquire) ||
+        !rge_registered.load(std::memory_order_acquire) ||
+        !rge_timer_armed.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (rge_in_idle_mode.exchange(false, std::memory_order_relaxed)) {
+        if (fn_timer_mod && fn_clock_get_ns) {
+            int64_t now_ms = fn_clock_get_ns(QEMU_CLOCK_REALTIME) / SCALE_MS;
+            int baseInterval = std::max(8, rge_interval_ms.load(std::memory_order_relaxed));
+            fn_timer_mod(rge_timer_storage, now_ms + baseInterval);
+        }
+    }
+}
+
+void redbox_rge_disarm_timer_on_mainloop(void) {
+    if (rge_timer_armed.exchange(false, std::memory_order_acq_rel) && fn_timer_del) {
+        fn_timer_del(rge_timer_storage);
+        LOGI("RGE v2.2 refresh timer disarmed cleanly on QEMU main loop");
+    }
 }
 
 JNIEXPORT jint JNICALL

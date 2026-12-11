@@ -107,6 +107,15 @@ fun EditVMScreen(
     var bigCorePinning by remember(vm) { mutableStateOf(vm.bigCorePinning) }
     var portForwards by remember(vm) { mutableStateOf(vm.portForwards) }
 
+    // v1.5.0 Hardware & Optimization options
+    var displayResolution by remember(vm) { mutableStateOf(vm.displayResolution) }
+    var vramMb by remember(vm) { mutableIntStateOf(vm.vramMb) }
+    var diskCacheMode by remember(vm) { mutableStateOf(vm.diskCacheMode) }
+    var bootMenu by remember(vm) { mutableStateOf(vm.bootMenu) }
+    var virtioBalloon by remember(vm) { mutableStateOf(vm.virtioBalloon) }
+    var usbDriveImage by remember(vm) { mutableStateOf(vm.usbDriveImage) }
+    var usbDriveImageName by remember(vm) { mutableStateOf(vm.usbDriveImageName) }
+
     // Active Category Tab
     var selectedCategory by remember { mutableIntStateOf(0) }
     val categories = listOf(
@@ -261,6 +270,16 @@ fun EditVMScreen(
         }
     }
 
+    val usbDrivePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            persistUri(uri)
+            usbDriveImage = uri.toString()
+            usbDriveImageName = displayName(uri)
+        }
+    }
+
     fun saveCurrentModel() {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty()) {
@@ -305,7 +324,18 @@ fun EditVMScreen(
                     disableHpet = disableHpet,
                     virtioIoThread = virtioIoThread,
                     bigCorePinning = bigCorePinning,
-                    portForwards = portForwards.trim()
+                    portForwards = portForwards.trim(),
+                    displayResolution = displayResolution,
+                    vramMb = vramMb,
+                    diskCacheMode = diskCacheMode,
+                    bootMenu = bootMenu,
+                    virtioBalloon = virtioBalloon,
+                    usbDriveImage = usbDriveImage,
+                    usbDriveImageName = usbDriveImageName,
+                    notes = vm.notes,
+                    isFavorite = vm.isFavorite,
+                    lastRunEpochMs = vm.lastRunEpochMs,
+                    totalRuntimeSeconds = vm.totalRuntimeSeconds
                 )
             )
         }
@@ -592,6 +622,7 @@ fun EditVMScreen(
                                     Image(
                                         painter = painterResource(id = osDrawableId),
                                         contentDescription = "OS",
+                                        colorFilter = redBoxOsLogoColorFilter(osDrawableId),
                                         modifier = Modifier.size(24.dp),
                                         contentScale = ContentScale.Fit
                                     )
@@ -831,33 +862,35 @@ fun EditVMScreen(
                                             }
                                             "Balanced" -> {
                                                 cpuModel = "Default"
-                                                tcgCache = "512 MB"
+                                                tcgCache = "256 MB"
                                                 multiThreadedTcg = true
                                                 machineType = "pc"
                                                 usbController = "XHCI"
-                                                disableHpet = true
+                                                disableHpet = false
                                             }
                                             "Performance" -> {
                                                 cpuModel = "Haswell"
-                                                tcgCache = "512 MB"
+                                                cpuCores = "4 cores"
+                                                tcgCache = "256 MB"
                                                 multiThreadedTcg = true
                                                 highPriority = true
                                                 machineType = "pc"
                                                 usbController = "XHCI"
-                                                disableHpet = true
+                                                disableHpet = false
+                                                virtioIoThread = false
                                                 bigCorePinning = true
                                             }
                                             "Turbo" -> {
                                                 cpuModel = "Haswell"
-                                                cpuCores = "6 cores"
-                                                tcgCache = "1024 MB"
+                                                cpuCores = "4 cores"
+                                                tcgCache = "256 MB"
                                                 multiThreadedTcg = true
                                                 highPriority = true
                                                 graphicsEngine = "RGE"
                                                 usbController = "XHCI"
                                                 pointerMode = "Tablet"
-                                                disableHpet = true
-                                                virtioIoThread = true
+                                                disableHpet = false
+                                                virtioIoThread = false
                                                 bigCorePinning = true
                                             }
                                         }
@@ -1109,12 +1142,40 @@ fun EditVMScreen(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = when (diskInterface) {
-                                    "VirtIO SCSI" -> "VirtIO SCSI: Ultra-fast paravirtualized SCSI bus with dedicated IOThread."
-                                    "VirtIO Block" -> "VirtIO Block: High-speed paravirtualized disk with dedicated IOThread."
+                                    "VirtIO SCSI" -> "VirtIO SCSI: Ultra-fast paravirtualized SCSI bus."
+                                    "VirtIO Block" -> "VirtIO Block: High-speed paravirtualized disk."
                                     "IDE" -> "IDE: Native compatibility for Windows 95, 98, XP."
-                                    else -> "AHCI: Standard SATA controller for Windows 7, 10, 11 & Linux (writeback + aio=threads)."
+                                    else -> "AHCI: Standard SATA controller for Windows 7, 10, 11 & Linux (aio=threads)."
                                 },
                                 fontSize = 11.sp,
+                                color = RedBoxTextMuted
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            Text("Disk Cache Mode (v1.5):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                SelectChip(
+                                    label = "Writeback (Safe)",
+                                    selected = diskCacheMode == "Writeback",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxCyan
+                                ) { diskCacheMode = "Writeback" }
+                                SelectChip(
+                                    label = "Turbo (No-Flush)",
+                                    selected = diskCacheMode == "Turbo (No-Flush)",
+                                    modifier = Modifier.weight(1f),
+                                    accent = RedBoxStatusOnline
+                                ) { diskCacheMode = "Turbo (No-Flush)" }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (diskCacheMode == "Turbo (No-Flush)")
+                                    "Turbo (No-Flush): 2x–4x faster Windows/Linux installation & boot by skipping host fsync."
+                                else
+                                    "Writeback: Balanced disk speed with standard flush safety.",
+                                fontSize = 10.sp,
                                 color = RedBoxTextMuted
                             )
                         }
@@ -1244,6 +1305,29 @@ fun EditVMScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (sharedDiskImageName.isNotBlank()) "CHANGE SECONDARY DRIVE" else "ATTACH SECONDARY DRIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            Text("Virtual USB Flash Drive (v1.5):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            if (usbDriveImageName.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(usbDriveImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { usbDriveImage = ""; usbDriveImageName = "" }) {
+                                        Icon(Icons.Filled.Close, "Eject USB", tint = RedBoxTextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { usbDrivePicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F3B4D))
+                            ) {
+                                Icon(Icons.Filled.Usb, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (usbDriveImageName.isNotBlank()) "CHANGE USB FLASH DRIVE" else "ATTACH VIRTUAL USB DRIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -1253,15 +1337,23 @@ fun EditVMScreen(
                     2 -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         // Display Adapter Card
                         EditSectionCard(title = "Emulated Graphics Adapter", icon = Icons.Filled.Tv, accent = RedBoxPurple) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Standard VGA", "Bochs Display", "VirtIO VGA", "Cirrus VGA").forEach { adapter ->
-                                    SelectChip(
-                                        label = adapter,
-                                        selected = displayAdapter == adapter,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        accent = RedBoxPurple
-                                    ) {
-                                        displayAdapter = adapter
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    listOf("Standard VGA", "Bochs Display"),
+                                    listOf("VirtIO VGA", "VMware SVGA-II"),
+                                    listOf("QXL VGA", "Cirrus VGA")
+                                ).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        row.forEach { adapter ->
+                                            SelectChip(
+                                                label = adapter,
+                                                selected = displayAdapter == adapter,
+                                                modifier = Modifier.weight(1f),
+                                                accent = RedBoxPurple
+                                            ) {
+                                                displayAdapter = adapter
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1270,6 +1362,8 @@ fun EditVMScreen(
                             Text(
                                 text = when (displayAdapter) {
                                     "VirtIO VGA" -> "VirtIO VGA: High performance adapter. Supports 3D hardware acceleration via VirGL."
+                                    "VMware SVGA-II" -> "VMware SVGA-II: Crisp SVGA-II adapter with fast 2D blitting and broad driver support."
+                                    "QXL VGA" -> "QXL VGA: High-res SPICE paravirtualized display adapter."
                                     "Bochs Display" -> "Bochs: Lightweight VBE adapter supporting arbitrary screen resolutions."
                                     "Cirrus VGA" -> "Cirrus: Recommended for older Windows 95, 98, and NT."
                                     else -> "Standard VGA: Default VESA graphics device compatible with all operating systems."
@@ -1277,6 +1371,42 @@ fun EditVMScreen(
                                 fontSize = 11.sp,
                                 color = RedBoxTextMuted
                             )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            Text("EDID Display Resolution (v1.5):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    listOf("Auto", "800x600", "1024x768"),
+                                    listOf("1280x720", "1366x768", "1920x1080")
+                                ).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        row.forEach { res ->
+                                            SelectChip(
+                                                label = res,
+                                                selected = displayResolution == res,
+                                                modifier = Modifier.weight(1f),
+                                                accent = RedBoxCyan
+                                            ) { displayResolution = res }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text("Video RAM (VRAM):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(16, 32, 64).forEach { mb ->
+                                    SelectChip(
+                                        label = "$mb MB",
+                                        selected = vramMb == mb,
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxPurple
+                                    ) { vramMb = mb }
+                                }
+                            }
 
                             if (displayAdapter == "VirtIO VGA") {
                                 HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
@@ -1293,7 +1423,7 @@ fun EditVMScreen(
                         EditSectionCard(title = "Graphics Engine (Display Backend)", icon = Icons.Filled.Tv, accent = RedBoxPurple) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 SelectChip(
-                                    label = "RGE (Experimental/Beta)",
+                                    label = "RGE v2.2 (Adaptive)",
                                     selected = graphicsEngine == "RGE",
                                     modifier = Modifier.weight(1f),
                                     accent = RedBoxPurple
@@ -1309,7 +1439,7 @@ fun EditVMScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = if (graphicsEngine == "RGE")
-                                    "RGE (RedBox Graphics Engine - Experimental/Beta): Pure native hardware presentation bypassing SDL for lowest latency and smoother frame rates."
+                                    "RGE v2.2: Adaptive idle-throttling NEON presenter with thermal auto-pacing and lowest latency."
                                 else
                                     "SDL: Standard SDL2 surface display backend for legacy compatibility.",
                                 fontSize = 11.sp,
@@ -1329,35 +1459,42 @@ fun EditVMScreen(
                                     ) { soundCard = "Intel HDA" }
 
                                     SelectChip(
+                                        label = "VirtIO Sound (v1.5)",
+                                        selected = soundCard == "VirtIO Sound",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "VirtIO Sound" }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
                                         label = "AC97",
                                         selected = soundCard == "AC97",
                                         modifier = Modifier.weight(1f),
                                         accent = RedBoxCyan
                                     ) { soundCard = "AC97" }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+
                                     SelectChip(
                                         label = "Sound Blaster 16",
                                         selected = soundCard == "Sound Blaster 16",
                                         modifier = Modifier.weight(1f),
                                         accent = RedBoxCyan
                                     ) { soundCard = "Sound Blaster 16" }
-
-                                    SelectChip(
-                                        label = "None (Max Speed)",
-                                        selected = soundCard == "None (Max Speed)",
-                                        modifier = Modifier.weight(1f),
-                                        accent = RedBoxStatusOnline
-                                    ) { soundCard = "None (Max Speed)" }
                                 }
+                                SelectChip(
+                                    label = "None (Max Speed)",
+                                    selected = soundCard == "None (Max Speed)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    accent = RedBoxStatusOnline
+                                ) { soundCard = "None (Max Speed)" }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = when (soundCard) {
-                                    "None (Max Speed)" -> "No audio hardware: eliminates HDA/AC97 DMA polling overhead for max FPS."
+                                    "None (Max Speed)" -> "No audio hardware: eliminates audio DMA overhead for max FPS."
+                                    "VirtIO Sound" -> "VirtIO Sound (v1.5): Ultra-low overhead paravirtualized audio for Linux & Win+VirtIO."
                                     "AC97" -> "AC97: Broad legacy audio support for Windows XP & 2000."
                                     "Sound Blaster 16" -> "SB16: Essential for classic DOS games & Windows 95/98."
-                                    else -> "Intel HDA: High definition audio with 40ms smooth buffer for Win 7/10/11 & Linux."
+                                    else -> "Intel HDA (Playback-Only hda-output in v1.5): Clean HD audio with zero mic capture overhead."
                                 },
                                 fontSize = 11.sp,
                                 color = RedBoxTextMuted
@@ -1408,6 +1545,24 @@ fun EditVMScreen(
                                     accent = RedBoxAmber
                                 ) { firmwareMode = "UEFI (EDK2)" }
                             }
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            ToggleRow(
+                                title = "BIOS Boot Menu (v1.5)",
+                                subtitle = "Shows SeaBIOS Esc boot picker (-boot menu=on) to choose Disk, CD-ROM, or USB",
+                                checked = bootMenu,
+                                onCheckedChange = { bootMenu = it }
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
+                            ToggleRow(
+                                title = "VirtIO Memory Balloon (v1.5)",
+                                subtitle = "Allows Linux/VirtIO guests to return unused RAM pages back to Android",
+                                checked = virtioBalloon,
+                                onCheckedChange = { virtioBalloon = it }
+                            )
                         }
 
                         // Network Interface Card
