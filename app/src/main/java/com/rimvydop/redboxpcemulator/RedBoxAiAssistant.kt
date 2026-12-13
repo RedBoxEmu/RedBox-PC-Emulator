@@ -1079,10 +1079,15 @@ object RedBoxAiEngine {
         }
 
         return try {
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            conn.outputStream.use { RedBoxSafeIo.writeUtf8Streaming(it, body.toString()) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val raw = stream?.use {
+                when (val res = RedBoxSafeIo.readUtf8Truncated(it, RedBoxSafeIo.MAX_HTTP_RESPONSE_BYTES)) {
+                    is BoundedTextReadResult.Success -> res.text
+                    else -> ""
+                }
+            }.orEmpty()
             if (code !in 200..299) {
                 val errMsg = runCatching { JSONObject(raw).getJSONObject("error").optString("message") }.getOrNull()
                 throw IllegalStateException(errMsg?.takeIf { it.isNotBlank() } ?: "Gemini HTTP $code")
@@ -1140,10 +1145,15 @@ object RedBoxAiEngine {
         }
 
         return try {
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            conn.outputStream.use { RedBoxSafeIo.writeUtf8Streaming(it, body.toString()) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val raw = stream?.use {
+                when (val res = RedBoxSafeIo.readUtf8Truncated(it, RedBoxSafeIo.MAX_HTTP_RESPONSE_BYTES)) {
+                    is BoundedTextReadResult.Success -> res.text
+                    else -> ""
+                }
+            }.orEmpty()
             if (code !in 200..299) {
                 val errMsg = runCatching { JSONObject(raw).getJSONObject("error").optString("message") }.getOrNull()
                 throw IllegalStateException(errMsg?.takeIf { it.isNotBlank() } ?: "API HTTP $code")

@@ -33,6 +33,7 @@ import android.os.RemoteException
 import android.system.Os
 import android.util.Log
 import android.widget.Toast
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -112,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -146,7 +148,9 @@ internal const val REDBOX_PAYPAL_DONATE_URL = "https://paypal.me/RimvydopLTU"
 
 internal object RedBoxSupportLog {
     private const val MAX_ENTRIES = 250
-    private val entries = mutableListOf<String>()
+    private const val MAX_ENTRY_CHARS = 512
+    private const val MAX_REPORT_CHARS = 64 * 1024
+    private val entries = ArrayDeque<String>(MAX_ENTRIES)
 
     @Synchronized
     fun add(message: String) {
@@ -155,16 +159,25 @@ internal object RedBoxSupportLog {
             Locale.US
         ).format(Date())
 
-        val safeMessage = message
+        val sanitized = message
             .replace(Regex("""content://\S+"""), "[content-uri]")
             .replace(Regex("""file://\S+"""), "[file-uri]")
 
-        entries.add("$time  $safeMessage")
-        while (entries.size > MAX_ENTRIES) {
-            entries.removeAt(0)
+        val safeMessage = if (sanitized.length > MAX_ENTRY_CHARS) {
+            sanitized.substring(0, MAX_ENTRY_CHARS) + "… [truncated]"
+        } else {
+            sanitized
         }
 
-        Log.d("RedBoxSupport", safeMessage)
+        if (entries.size >= MAX_ENTRIES) {
+            entries.removeFirst()
+        }
+        entries.addLast("$time  $safeMessage")
+
+        try {
+            Log.d("RedBoxSupport", safeMessage)
+        } catch (_: Throwable) {
+        }
     }
 
     @Synchronized
@@ -175,23 +188,34 @@ internal object RedBoxSupportLog {
 
     @Synchronized
     fun buildReport(): String {
-        val body =
-            if (entries.isEmpty()) {
-                "No support events recorded yet."
-            } else {
-                entries.joinToString("\n")
-            }
-
-        return buildString {
+        val estimatedBody = entries.sumOf { it.length + 1 }.coerceAtMost(MAX_REPORT_CHARS)
+        return buildString(estimatedBody + 320) {
             appendLine("RedBox PC Emulator Support Log")
-            appendLine("App version: 1.5.0")
+            appendLine("App version: 1.5.1")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
             appendLine()
             appendLine("Privacy note: RedBox does not intentionally include full disk/ISO content URIs in this report.")
             appendLine()
-            append(body)
+            if (entries.isEmpty()) {
+                append("No support events recorded yet.")
+            } else {
+                var written = 0
+                for (index in 0 until entries.size) {
+                    val line = entries[index]
+                    if (written + line.length + 1 > MAX_REPORT_CHARS) {
+                        append("\n[Earlier entries omitted to stay within memory safety limit]")
+                        break
+                    }
+                    if (index > 0) {
+                        append('\n')
+                        written++
+                    }
+                    append(line)
+                    written += line.length
+                }
+            }
         }
     }
 }
@@ -266,12 +290,12 @@ internal object RedBoxVmJsonCodec {
                 usbDriveImage = if (vm.usbDriveImage.startsWith("content://")) "" else vm.usbDriveImage
             )
         ).apply {
-            put("redboxConfigVersion", "1.5.0")
+            put("redboxConfigVersion", "1.5.1")
         }
 
     fun fromJson(json: JSONObject): VMModel =
         VMModel(
-            name = json.optString("name", "Virtual Machine").trim().ifEmpty { "Virtual Machine" },
+            name = json.optString("name", "Virtual Machine").trim().take(RedBoxSafeIo.MAX_VM_NAME_CHARS).ifEmpty { "Virtual Machine" },
             architecture = json.optString("architecture", "x86_64"),
             ram = json.optString("ram", "1024 MB"),
             cpuCores = json.optString("cpuCores", "1"),
@@ -300,8 +324,8 @@ internal object RedBoxVmJsonCodec {
             networkEnabled = json.optBoolean("networkEnabled", true),
             networkAdapter = json.optString("networkAdapter", "Realtek RTL8139"),
             networkMode = json.optString("networkMode", "User (NAT)"),
-            qemuParams = json.optString("qemuParams", ""),
-            biosDate = json.optString("biosDate", "Default"),
+            qemuParams = json.optString("qemuParams", "").take(RedBoxSafeIo.MAX_QEMU_PARAMS_CHARS),
+            biosDate = json.optString("biosDate", "Default").take(32),
             soundCard = json.optString("soundCard", "Intel HDA"),
             audioBackend = json.optString("audioBackend", "Default"),
             bootPriority = json.optString("bootPriority", "Hard Disk First"),
@@ -312,7 +336,7 @@ internal object RedBoxVmJsonCodec {
             disableHpet = json.optBoolean("disableHpet", false),
             virtioIoThread = json.optBoolean("virtioIoThread", false),
             bigCorePinning = json.optBoolean("bigCorePinning", true),
-            portForwards = json.optString("portForwards", ""),
+            portForwards = json.optString("portForwards", "").take(RedBoxSafeIo.MAX_PORT_FORWARDS_CHARS),
             displayResolution = json.optString("displayResolution", "Auto"),
             vramMb = json.optInt("vramMb", 32).coerceIn(16, 64),
             diskCacheMode = json.optString("diskCacheMode", "Writeback"),
@@ -320,7 +344,7 @@ internal object RedBoxVmJsonCodec {
             virtioBalloon = json.optBoolean("virtioBalloon", false),
             usbDriveImage = json.optString("usbDriveImage", ""),
             usbDriveImageName = json.optString("usbDriveImageName", ""),
-            notes = json.optString("notes", ""),
+            notes = json.optString("notes", "").take(RedBoxSafeIo.MAX_VM_NOTES_CHARS),
             isFavorite = json.optBoolean("isFavorite", false),
             lastRunEpochMs = json.optLong("lastRunEpochMs", 0L),
             totalRuntimeSeconds = json.optLong("totalRuntimeSeconds", 0L)
@@ -541,6 +565,17 @@ class MainActivity : SDLActivity() {
         )
     }
 
+    override fun shouldShowSdlBrokenLibraryDialog(): Boolean = false
+
+    override fun loadLibraries() {
+        val state = RedBoxNativeLoader.ensureUiLibrariesLoaded()
+        if (!state.isCoreReady) {
+            throw UnsatisfiedLinkError(
+                state.errorDetail ?: "Required RedBox native library lib${state.failedLibrary ?: "SDL2"}.so could not be loaded"
+            )
+        }
+    }
+
     private val limboFileDescriptors =
         mutableMapOf<Int, ParcelFileDescriptor>()
 
@@ -549,43 +584,15 @@ class MainActivity : SDLActivity() {
          * STEP 13A.1:
          * QEMU is process-level native state. Android rotation must never
          * start a second qemu_init() while the current VM is still alive.
+         *
+         * v1.5.1 Stability Fix:
+         * Native libraries are loaded safely inside loadLibraries() / RedBoxNativeLoader
+         * instead of uncaught System.loadLibrary() inside companion init (<clinit>),
+         * preventing unrecoverable UnsatisfiedLinkError crashes on startup while still
+         * surfacing full error diagnostics in the UI and support logs.
          */
         private val qemuProcessActive =
             AtomicBoolean(false)
-
-        init {
-            System.loadLibrary("SDL2")
-            Log.d(
-                "RedBoxQEMU",
-                "Android loaded libSDL2.so"
-            )
-
-            System.loadLibrary("compat-SDL2-ext")
-            Log.d(
-                "RedBoxQEMU",
-                "Android loaded libcompat-SDL2-ext.so"
-            )
-
-            System.loadLibrary("redboxpcemulator")
-            Log.d(
-                "RedBoxQEMU",
-                "Android loaded libredboxpcemulator.so"
-            )
-
-            try {
-                System.loadLibrary("qemu-system-x86_64")
-                Log.d(
-                    "RedBoxQEMU",
-                    "Android loaded libqemu-system-x86_64.so"
-                )
-            } catch (error: UnsatisfiedLinkError) {
-                Log.e(
-                    "RedBoxQEMU",
-                    "Android could not load libqemu-system-x86_64.so",
-                    error
-                )
-            }
-        }
 
         /*
          * Called from Limbo's SDL compatibility library when QEMU changes
@@ -1131,22 +1138,27 @@ class MainActivity : SDLActivity() {
     private fun jsonToVM(json: JSONObject): VMModel = RedBoxVmJsonCodec.fromJson(json)
 
     private fun saveVMLibrary(vms: List<VMModel>) {
-        val array = JSONArray()
+        try {
+            val array = JSONArray()
 
-        vms.forEach { vm ->
-            array.put(vmToJson(vm))
+            vms.take(RedBoxSafeIo.MAX_BACKUP_VM_COUNT).forEach { vm ->
+                array.put(vmToJson(vm))
+            }
+
+            getSharedPreferences("redbox_vm_library", MODE_PRIVATE)
+                .edit()
+                .putInt("storageVersion", 1)
+                .putString("vms_json", array.toString())
+                .apply()
+
+            Log.d(
+                "RedBoxStorage",
+                "v0.1.3 VM library saved: ${vms.size} VM(s)"
+            )
+        } catch (error: Throwable) {
+            Log.e("RedBoxStorage", "Failed to save VM library safely", error)
+            RedBoxSupportLog.add("VM library save failed: ${error.message ?: error.javaClass.simpleName}")
         }
-
-        getSharedPreferences("redbox_vm_library", MODE_PRIVATE)
-            .edit()
-            .putInt("storageVersion", 1)
-            .putString("vms_json", array.toString())
-            .apply()
-
-        Log.d(
-            "RedBoxStorage",
-            "v0.1.3 VM library saved: ${vms.size} VM(s)"
-        )
     }
 
     private fun loadVMLibrary(): List<VMModel> {
@@ -1661,14 +1673,54 @@ class MainActivity : SDLActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        val nativeState = RedBoxNativeLoader.currentState().let {
+            if (it.attempted) it else RedBoxNativeLoader.ensureUiLibrariesLoaded()
+        }
+
+        if (SDLActivity.mBrokenLibraries || !nativeState.isCoreReady) {
+            val diag = nativeState.diagnosticSummary()
+            Log.e("RedBoxNative", diag)
+            RedBoxSupportLog.add("Native library startup failure: ${nativeState.failedLibrary ?: "unknown"} (${nativeState.errorDetail ?: "link error"})")
+
+            setContent {
+                RedBoxNativeLibraryErrorScreen(
+                    state = nativeState,
+                    onCopyDiagnostics = {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("RedBox Native Diagnostics", diag))
+                        Toast.makeText(this, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
+                    },
+                    onRetry = { recreate() },
+                    onExit = { finish() }
+                )
+            }
+            return
+        }
+
         bindFreshQemuService()
 
-        val nativeMessage = stringFromJNI()
+        val nativeMessage = try {
+            stringFromJNI()
+        } catch (error: UnsatisfiedLinkError) {
+            Log.e("RedBoxNative", "stringFromJNI failed", error)
+            "Native JNI bridge error: ${error.message ?: "UnsatisfiedLinkError"}"
+        }
         Log.d("RedBoxNative", nativeMessage)
 
-        val qemuStatus = nativeQemuStatus()
+        val qemuStatus = if (!nativeState.isQemuReady) {
+            val msg = "QEMU engine error: lib${nativeState.failedLibrary ?: RedBoxNativeLoader.QEMU_ENGINE_LIBRARY}.so failed to load (${nativeState.errorDetail ?: "missing library"})"
+            Log.e("RedBoxQEMU", msg)
+            msg
+        } else {
+            try {
+                nativeQemuStatus()
+            } catch (error: UnsatisfiedLinkError) {
+                Log.e("RedBoxQEMU", "nativeQemuStatus failed", error)
+                "QEMU JNI error: ${error.message ?: "UnsatisfiedLinkError"}"
+            }
+        }
         Log.d("RedBoxQEMU", qemuStatus)
-        RedBoxSupportLog.add("RedBox 1.5.0 started; native QEMU status: $qemuStatus")
+        RedBoxSupportLog.add("RedBox 1.5.1 started; native QEMU status: $qemuStatus")
 
         // Stage 5B: load/migrate first, then expose the complete VM library.
         loadSavedVM()
@@ -2054,20 +2106,28 @@ fun RedBoxApp(
         }
     }
 
+    val ioScope = rememberCoroutineScope()
+
     val primaryIsoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
         if (uri != null && vm != null) {
-            persistSelectedDocumentUri(uri)
-            updateSelectedVMMedia(
-                vm.copy(
-                    isoImage = uri.toString(),
-                    isoImageName = mediaDisplayName(uri)
-                ),
-                "Primary ISO changed",
-                allowWhileRunning = true
-            )
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSelectedDocumentUri(uri)
+                    mediaDisplayName(uri)
+                }
+                val currentVm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else vm
+                updateSelectedVMMedia(
+                    currentVm.copy(
+                        isoImage = uri.toString(),
+                        isoImageName = resolvedName
+                    ),
+                    "Primary ISO changed",
+                    allowWhileRunning = true
+                )
+            }
         }
     }
 
@@ -2076,74 +2136,109 @@ fun RedBoxApp(
     ) { uri ->
         val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
         if (uri != null && vm != null) {
-            persistSelectedDocumentUri(uri)
-            updateSelectedVMMedia(
-                vm.copy(
-                    driverIsoImage = uri.toString(),
-                    driverIsoImageName = mediaDisplayName(uri)
-                ),
-                "Driver ISO changed",
-                allowWhileRunning = true
-            )
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSelectedDocumentUri(uri)
+                    mediaDisplayName(uri)
+                }
+                val currentVm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else vm
+                updateSelectedVMMedia(
+                    currentVm.copy(
+                        driverIsoImage = uri.toString(),
+                        driverIsoImageName = resolvedName
+                    ),
+                    "Driver ISO changed",
+                    allowWhileRunning = true
+                )
+            }
         }
     }
 
-    // v1.4.0: Export VM Configuration (.json)
+    // v1.4.0 / v1.5.1: Export VM Configuration (.json) via streaming I/O on Dispatchers.IO
     val exportVmLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         val vm = if (selectedVMIndex in savedVMs.indices) savedVMs[selectedVMIndex] else null
         if (uri != null && vm != null) {
-            try {
-                val jsonText = RedBoxVmJsonCodec.toExportJson(vm).toString(2)
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(jsonText.toByteArray(Charsets.UTF_8))
+            ioScope.launch {
+                val exportError = withContext(Dispatchers.IO) {
+                    try {
+                        val jsonText = RedBoxVmJsonCodec.toExportJson(vm).toString(2)
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            RedBoxSafeIo.writeUtf8Streaming(stream, jsonText)
+                        } ?: throw IOException("Could not open export destination")
+                        null
+                    } catch (error: Throwable) {
+                        Log.e("RedBoxStorage", "Failed to export VM config", error)
+                        error.message ?: error.javaClass.simpleName
+                    }
                 }
-                RedBoxSupportLog.add("Exported VM config '${vm.name}' to JSON")
-                Toast.makeText(
-                    context,
-                    "Exported '${vm.name}' config (.json)",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } catch (error: Exception) {
-                Log.e("RedBoxStorage", "Failed to export VM config", error)
-                Toast.makeText(
-                    context,
-                    "Export failed: ${error.message ?: "Unknown error"}",
-                    Toast.LENGTH_LONG
-                ).show()
+                if (exportError == null) {
+                    RedBoxSupportLog.add("Exported VM config '${vm.name}' to JSON")
+                    Toast.makeText(
+                        context,
+                        "Exported '${vm.name}' config (.json)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Export failed: $exportError",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
 
-    // v1.4.0: Import VM Configuration (.json)
+    // v1.4.0 / v1.5.1: Bounded & background-threaded Import VM Configuration (.json)
+    // Prevents OutOfMemoryError when a user picks a large binary file (e.g. .iso/.img) under */*.
     val importVmLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val rawJson = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                } ?: throw IOException("Could not read selected file")
-                val importedVm = RedBoxVmJsonCodec.fromJson(JSONObject(rawJson))
-                val updatedLibrary = savedVMs + importedVm
-                savedVMs = updatedLibrary
-                onVMLibrarySaved(updatedLibrary)
-                rememberSelectedVM(updatedLibrary.lastIndex)
-                showVMDetails = true
-                RedBoxSupportLog.add("Imported VM config '${importedVm.name}' from JSON")
-                Toast.makeText(
-                    context,
-                    "Imported '${importedVm.name}' — attach disk/ISO if needed",
-                    Toast.LENGTH_LONG
-                ).show()
-            } catch (error: Exception) {
-                Log.e("RedBoxStorage", "Failed to import VM config", error)
-                Toast.makeText(
-                    context,
-                    "Invalid RedBox VM JSON file",
-                    Toast.LENGTH_LONG
-                ).show()
+            ioScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    when (val readResult = RedBoxSafeIo.readUtf8FromUriStrict(context, uri, RedBoxSafeIo.MAX_VM_CONFIG_JSON_BYTES)) {
+                        is BoundedTextReadResult.TooLarge -> {
+                            Pair(
+                                null,
+                                "File is too large for a VM config (max ${RedBoxSafeIo.formatByteLimit(readResult.limitBytes)}). Please select a .json file."
+                            )
+                        }
+                        is BoundedTextReadResult.Error -> {
+                            Pair(null, "Could not read selected file: ${readResult.message}")
+                        }
+                        is BoundedTextReadResult.Success -> {
+                            try {
+                                Pair(RedBoxVmJsonCodec.fromJson(JSONObject(readResult.text)), null)
+                            } catch (error: Throwable) {
+                                Log.e("RedBoxStorage", "Failed to parse VM config JSON", error)
+                                Pair(null, "Invalid RedBox VM JSON file")
+                            }
+                        }
+                    }
+                }
+                val (importedVm, errorMessage) = outcome
+                if (importedVm != null) {
+                    val updatedLibrary = savedVMs + importedVm
+                    savedVMs = updatedLibrary
+                    onVMLibrarySaved(updatedLibrary)
+                    rememberSelectedVM(updatedLibrary.lastIndex)
+                    showVMDetails = true
+                    RedBoxSupportLog.add("Imported VM config '${importedVm.name}' from JSON")
+                    Toast.makeText(
+                        context,
+                        "Imported '${importedVm.name}' — attach disk/ISO if needed",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        errorMessage ?: "Invalid RedBox VM JSON file",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -2204,74 +2299,106 @@ fun RedBoxApp(
         onVMLibrarySaved(updated)
     }
 
-    // v1.5.0: Full RedBox Backup Export (.redbox-backup.json)
+    // v1.5.0 / v1.5.1: Full RedBox Backup Export (.redbox-backup.json) via streaming I/O on Dispatchers.IO
     val exportFullBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            try {
-                val aiSettings = RedBoxAiPrefs.load(context)
-                val toolbarSerialized = VmToolbarConfigStore.serialize(VmToolbarConfigStore.load(context))
-                val backupJson = RedBoxFullBackupCodec.buildBackupJson(
-                    vms = savedVMs,
-                    profileName = profileName,
-                    darkTheme = darkTheme,
-                    themePackId = themePackId,
-                    toolbarSerialized = toolbarSerialized,
-                    aiProviderId = aiSettings.provider.id
-                )
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(backupJson.toByteArray(Charsets.UTF_8))
+            val snapshotVms = savedVMs
+            val snapshotProfile = profileName
+            val snapshotDark = darkTheme
+            val snapshotThemePack = themePackId
+            ioScope.launch {
+                val exportError = withContext(Dispatchers.IO) {
+                    try {
+                        val aiSettings = RedBoxAiPrefs.load(context)
+                        val toolbarSerialized = VmToolbarConfigStore.serialize(VmToolbarConfigStore.load(context))
+                        val backupJson = RedBoxFullBackupCodec.buildBackupJson(
+                            vms = snapshotVms,
+                            profileName = snapshotProfile,
+                            darkTheme = snapshotDark,
+                            themePackId = snapshotThemePack,
+                            toolbarSerialized = toolbarSerialized,
+                            aiProviderId = aiSettings.provider.id
+                        )
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            RedBoxSafeIo.writeUtf8Streaming(stream, backupJson)
+                        } ?: throw IOException("Could not open backup destination")
+                        null
+                    } catch (error: Throwable) {
+                        Log.e("RedBoxBackup", "Full backup export failed", error)
+                        error.message ?: error.javaClass.simpleName
+                    }
                 }
-                RedBoxSupportLog.add("Exported Full RedBox Backup (${savedVMs.size} VMs)")
-                Toast.makeText(
-                    context,
-                    "Full backup saved (${savedVMs.size} VMs + preferences)",
-                    Toast.LENGTH_LONG
-                ).show()
-            } catch (error: Exception) {
-                Log.e("RedBoxBackup", "Full backup export failed", error)
-                Toast.makeText(context, "Backup failed: ${error.message}", Toast.LENGTH_LONG).show()
+                if (exportError == null) {
+                    RedBoxSupportLog.add("Exported Full RedBox Backup (${snapshotVms.size} VMs)")
+                    Toast.makeText(
+                        context,
+                        "Full backup saved (${snapshotVms.size} VMs + preferences)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(context, "Backup failed: $exportError", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
 
-    // v1.5.0: Full RedBox Backup Restore (.redbox-backup.json)
+    // v1.5.0 / v1.5.1: Bounded & background-threaded Full RedBox Backup Restore (.redbox-backup.json)
     val restoreFullBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                } ?: throw IOException("Could not read backup file")
-                val parsed = RedBoxFullBackupCodec.parseBackupJson(raw)
-                    ?: throw IllegalArgumentException("Invalid RedBox backup file")
-
-                if (parsed.vms.isNotEmpty()) {
-                    val existingNames = savedVMs.map { it.name }.toSet()
-                    val merged = savedVMs + parsed.vms.filter { it.name !in existingNames }
-                    savedVMs = merged
-                    onVMLibrarySaved(merged)
-                    if (selectedVMIndex !in merged.indices) rememberSelectedVM(0)
+            ioScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    when (val readResult = RedBoxSafeIo.readUtf8FromUriStrict(context, uri, RedBoxSafeIo.MAX_FULL_BACKUP_JSON_BYTES)) {
+                        is BoundedTextReadResult.TooLarge -> {
+                            Pair(
+                                null,
+                                "Backup file is too large (max ${RedBoxSafeIo.formatByteLimit(readResult.limitBytes)}). Please select a .redbox-backup.json file."
+                            )
+                        }
+                        is BoundedTextReadResult.Error -> {
+                            Pair(null, "Could not read backup file: ${readResult.message}")
+                        }
+                        is BoundedTextReadResult.Success -> {
+                            val parsed = RedBoxFullBackupCodec.parseBackupJson(readResult.text)
+                            if (parsed != null) Pair(parsed, null)
+                            else Pair(null, "Invalid RedBox backup file")
+                        }
+                    }
                 }
+                val (parsed, errorMessage) = outcome
+                if (parsed != null) {
+                    if (parsed.vms.isNotEmpty()) {
+                        val existingNames = savedVMs.map { it.name }.toSet()
+                        val merged = (savedVMs + parsed.vms.filter { it.name !in existingNames })
+                            .take(RedBoxSafeIo.MAX_BACKUP_VM_COUNT)
+                        savedVMs = merged
+                        onVMLibrarySaved(merged)
+                        if (selectedVMIndex !in merged.indices) rememberSelectedVM(0)
+                    }
 
-                profileName = parsed.profileName
-                profilePreferences.edit().putString("profile_name", parsed.profileName).apply()
-                setDarkThemePreference(parsed.darkTheme)
-                setThemePackPreference(RedBoxThemePack.fromId(parsed.themePackId))
-                if (parsed.toolbarSerialized.isNotBlank()) {
-                    VmToolbarConfigStore.save(context, VmToolbarConfigStore.deserialize(parsed.toolbarSerialized))
+                    profileName = parsed.profileName
+                    profilePreferences.edit().putString("profile_name", parsed.profileName).apply()
+                    setDarkThemePreference(parsed.darkTheme)
+                    setThemePackPreference(RedBoxThemePack.fromId(parsed.themePackId))
+                    if (parsed.toolbarSerialized.isNotBlank()) {
+                        VmToolbarConfigStore.save(context, VmToolbarConfigStore.deserialize(parsed.toolbarSerialized))
+                    }
+                    RedBoxSupportLog.add("Restored Full RedBox Backup (v${parsed.formatVersion}, ${parsed.vms.size} VM profiles)")
+                    Toast.makeText(
+                        context,
+                        "Restored backup: ${parsed.vms.size} VM profiles & preferences!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        errorMessage ?: "Could not restore backup file",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
-                RedBoxSupportLog.add("Restored Full RedBox Backup (v${parsed.formatVersion}, ${parsed.vms.size} VM profiles)")
-                Toast.makeText(
-                    context,
-                    "Restored backup: ${parsed.vms.size} VM profiles & preferences!",
-                    Toast.LENGTH_LONG
-                ).show()
-            } catch (error: Exception) {
-                Log.e("RedBoxBackup", "Full backup restore failed", error)
-                Toast.makeText(context, "Could not restore backup file", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -3041,7 +3168,7 @@ fun RedBoxApp(
                         showReadinessLabDialog = true
                     },
                     onExportFullBackup = {
-                        exportFullBackupLauncher.launch("RedBox_v1.5.0_Backup.redbox-backup.json")
+                        exportFullBackupLauncher.launch("RedBox_v1.5.1_Backup.redbox-backup.json")
                     },
                     onRestoreFullBackup = {
                         restoreFullBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -4987,17 +5114,21 @@ private fun RedBoxProfileAvatar(
     fallbackLetter: String
 ) {
     val context = LocalContext.current
-    val avatarBitmap = remember(avatarUri) {
-        if (avatarUri.isBlank()) {
+    val avatarBitmap by produceState<Bitmap?>(initialValue = null, key1 = avatarUri) {
+        value = if (avatarUri.isBlank()) {
             null
         } else {
-            try {
-                context.contentResolver
-                    .openInputStream(Uri.parse(avatarUri))
-                    ?.use { BitmapFactory.decodeStream(it) }
-            } catch (error: Exception) {
-                Log.w("RedBoxProfile", "Could not load profile avatar", error)
-                null
+            withContext(Dispatchers.IO) {
+                try {
+                    RedBoxSafeIo.decodeSampledBitmap(
+                        context = context,
+                        uri = Uri.parse(avatarUri),
+                        maxDimPx = RedBoxSafeIo.MAX_AVATAR_DIMENSION_PX
+                    )
+                } catch (error: Throwable) {
+                    Log.w("RedBoxProfile", "Could not load profile avatar", error)
+                    null
+                }
             }
         }
     }
@@ -5008,9 +5139,10 @@ private fun RedBoxProfileAvatar(
         color = MaterialTheme.colorScheme.primary,
         tonalElevation = 8.dp
     ) {
-        if (avatarBitmap != null) {
+        val resolvedAvatar = avatarBitmap
+        if (resolvedAvatar != null) {
             Image(
-                bitmap = avatarBitmap.asImageBitmap(),
+                bitmap = resolvedAvatar.asImageBitmap(),
                 contentDescription = "Profile avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -5077,7 +5209,13 @@ private fun RedBoxSettingsMaterial(
                     connection.setRequestProperty("User-Agent", "RedBox-Android-Update-Checker")
                     val status = connection.responseCode
                     if (status == 200) {
-                        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        val rawBody = connection.inputStream.use { stream ->
+                            when (val res = RedBoxSafeIo.readUtf8Truncated(stream, RedBoxSafeIo.MAX_HTTP_RESPONSE_BYTES)) {
+                                is BoundedTextReadResult.Success -> res.text
+                                else -> throw IOException("Response exceeded size limit")
+                            }
+                        }
+                        val json = JSONObject(rawBody)
                         val tag = json.optString("tag_name").trim()
                         val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
                         val latest = tag.removePrefix("v").removePrefix("V")
@@ -5235,7 +5373,7 @@ private fun RedBoxSettingsMaterial(
             title = { Text("About RedBox") },
             text = {
                 Text(
-                    "RedBox PC Emulator\nVersion 1.5.0\n\n" +
+                    "RedBox PC Emulator\nVersion 1.5.1\n\n" +
                             "A QEMU-based PC emulator for Android with RGE v2.2 Adaptive Turbo Engine, RedBox AI v2, and Marketplace 2.0.\n\n" +
                             "Run. Explore. Create."
                 )
@@ -5251,39 +5389,31 @@ private fun RedBoxSettingsMaterial(
     if (showWhatsNewDialog) {
         AlertDialog(
             onDismissRequest = { showWhatsNewDialog = false },
-            title = { Text("What's New in v1.5.0") },
+            title = { Text("What's New in v1.5.1") },
             text = {
                 Column(
                     modifier = Modifier
                         .height(440.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Text("Version 1.5.0 \u2014 The Final Major 1.x Milestone", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Packed with RGE v2.2 Adaptive Idle-Throttle, deep QEMU hardware upgrades, RedBox AI Assistant v2, Marketplace 2.0, CRT filters, custom macros, Device Readiness Lab, and Full Backup & Restore.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text("\uD83D\uDE80 RGE v2.2 Adaptive Engine & Thermal Auto-Pacing", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Automatically drops VGA polling from 30 Hz to 8 Hz when the guest desktop is idle (waking instantaneously on touch or motion), unrolls the ARM64 NEON blit loop 2x (32 pixels/iter), and auto-paces FPS when your device warms up.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Version 1.5.1 \u2014 Stability & Crash Fix Release", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Targeted fixes for confirmed Google Play Console crashes, memory limits, and CreateVM responsiveness while preserving all v1.5.0 features.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\u26A1 Deep QEMU Hardware & Performance Upgrades", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Custom EDID Display Resolution (800x600 up to 1920x1080) & VRAM (16/32/64 MB), VMware SVGA-II & QXL VGA adapters, playback-only Intel HDA (hda-output) + VirtIO Sound, Turbo (No-Flush) Disk Cache for 2x\u20134x faster OS installs, ISO-Only LiveCD Boot, BIOS Boot Menu, VirtIO Memory Balloon, and Virtual USB Flash Drive.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDEE1\uFE0F Native Library & ABI Reliability (UnsatisfiedLinkError Fix)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Replaced static native loading in startup initializers with RedBoxNativeLoader, locked APK/AAB packaging to complete 16 KB-aligned arm64-v8a libraries, and added a clear diagnostic recovery screen if any native library fails to initialize.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\u2728 RedBox AI Assistant v2", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Interactive 1-Tap Auto-Optimize diff cards that tune your VM safely without breaking Windows boot buses, AI VM Builder (\"Build a Windows XP / Linux VM\") with 1-tap VM creation, and Crash & Log Doctor to diagnose issues straight from your logs.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83E\uDDE0 Memory & OutOfMemoryError Protection", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Enforced strict streaming size limits on VM JSON imports (256 KB), full backup restores (2 MB), live logcat dumps (64 KB), support logs, and API responses, plus downsampled background avatar decoding so large binary files or photos can never exhaust memory.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83D\uDECD\uFE0F Marketplace 2.0 + New Bootable Free OSes", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("1-tap Mount ISO on Existing VM, 1-tap Create Instant Live VM, built-in ZIP ISO Extractor (for FreeDOS & ReactOS), Downloads Storage Cleaner, plus TinyCorePure64 15, SliTaz Rolling Core64, and ReactOS 0.4.15 LiveCD.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\u26A1 CreateVM & Storage ANR Fixes", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Moved blank disk creation (ftruncate), Shared Folder file copying, SAF document metadata queries, JSON import/export, and cache cleanup off the main thread onto Dispatchers.IO with live progress indicators.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text("\uD83D\uDCFA CRT Retro Filters, Custom Macros & Upgraded HUD", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Optional CRT Scanlines, Warm Amber, and Retro Green display filters, quick PC shortcut macros (Win+R, Win+E, TaskMgr, Copy/Paste) + saved custom text macros, and an upgraded HUD with live FPS sparkline graph, device temperature (\u00B0C), thermal status, and VM uptime.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83E\uDDEA Device Readiness Lab, Notes, Favorites & Full Backup", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Analyze your phone/tablet CPU cores, RAM headroom, storage & temperature in Device Readiness Lab, pin Favorite VMs, switch Compact/Detailed Library view, keep per-VM notes & runtime history, and back up or restore all RedBox VMs & settings via .redbox-backup.json.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text("\uD83D\uDE80 Includes All v1.5.0 Features", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("RGE v2.2 Adaptive Engine & BQL-safe XHCI/USB input dispatch, RedBox AI Assistant v2, Marketplace 2.0, CRT Retro Filters, Custom Macros, Device Readiness Lab, and Full Backup & Restore.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
             },
             confirmButton = {
@@ -5365,7 +5495,7 @@ private fun RedBoxSettingsMaterial(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.5.0 Support Log")
+                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.5.1 Support Log")
                             putExtra(Intent.EXTRA_TEXT, report)
                         }
                         context.startActivity(
@@ -5414,6 +5544,7 @@ private fun RedBoxSettingsMaterial(
         )
     }
 
+    val settingsScope = rememberCoroutineScope()
     if (showClearCacheDialog) {
         AlertDialog(
             onDismissRequest = { showClearCacheDialog = false },
@@ -5422,23 +5553,25 @@ private fun RedBoxSettingsMaterial(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val cleared = try {
-                            context.cacheDir.listFiles()?.forEach { file ->
-                                file.deleteRecursively()
-                            }
-                            true
-                        } catch (error: Exception) {
-                            Log.e("RedBoxSettings", "Failed to clear cache", error)
-                            false
-                        }
-
-                        Toast.makeText(
-                            context,
-                            if (cleared) "Cache cleared" else "Could not clear cache",
-                            Toast.LENGTH_SHORT
-                        ).show()
-
                         showClearCacheDialog = false
+                        settingsScope.launch {
+                            val cleared = withContext(Dispatchers.IO) {
+                                try {
+                                    context.cacheDir.listFiles()?.forEach { file ->
+                                        file.deleteRecursively()
+                                    }
+                                    true
+                                } catch (error: Exception) {
+                                    Log.e("RedBoxSettings", "Failed to clear cache", error)
+                                    false
+                                }
+                            }
+                            Toast.makeText(
+                                context,
+                                if (cleared) "Cache cleared" else "Could not clear cache",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 ) {
                     Text("Clear")
@@ -5453,8 +5586,8 @@ private fun RedBoxSettingsMaterial(
     }
 
     val installedVersion = remember(context.packageName) {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.0" }
-        catch (_: Exception) { "1.5.0" }
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.1" }
+        catch (_: Exception) { "1.5.1" }
     }
     var selectedCategory by rememberSaveable { mutableStateOf("Personal") }
     val categories = listOf("Personal", "App & tools", "Community")
@@ -6016,4 +6149,102 @@ private fun validateVMForStart(vm: VMModel): String? {
     }
 
     return null
+}
+
+@Composable
+private fun RedBoxNativeLibraryErrorScreen(
+    state: RedBoxNativeLoadState,
+    onCopyDiagnostics: () -> Unit,
+    onRetry: () -> Unit,
+    onExit: () -> Unit
+) {
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color(0xFF0E1014)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 48.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = Color(0xFFFF4D5A),
+                    modifier = Modifier.size(56.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Native Engine Failed to Initialize",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = state.userFacingReason(),
+                    color = Color(0xFFB8C0CC),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF171B22),
+                    border = BorderStroke(1.dp, Color(0xFF2B3240))
+                ) {
+                    Text(
+                        text = state.diagnosticSummary().trim(),
+                        color = Color(0xFF93A1B5),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFE53935),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Retry Initialization", fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCopyDiagnostics,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Copy Details", color = Color.White)
+                    }
+                    OutlinedButton(
+                        onClick = onExit,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Exit", color = Color(0xFFFF8A80))
+                    }
+                }
+            }
+        }
+    }
 }

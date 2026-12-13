@@ -31,18 +31,10 @@ class QemuService : Service() {
 
     companion object {
         private const val TAG = "RedBoxQemuService"
-
-        init {
-            System.loadLibrary("SDL2")
-            System.loadLibrary("compat-SDL2-ext")
-            System.loadLibrary("redboxpcemulator")
-
-            Log.d(
-                TAG,
-                "Native RedBox libraries loaded in :qemu process"
-            )
-        }
     }
+
+    @Volatile
+    private var nativeLoadState: RedBoxNativeLoadState = RedBoxNativeLoadState()
 
     private val limboFileDescriptors =
         mutableMapOf<Int, ParcelFileDescriptor>()
@@ -179,6 +171,20 @@ class QemuService : Service() {
                                 message.replyTo,
                                 QemuIpc.MSG_VM_ERROR,
                                 "QEMU VM is already running"
+                            )
+                            return
+                        }
+
+                        val loadState = RedBoxNativeLoader.ensureServiceLibrariesLoaded()
+                        nativeLoadState = loadState
+                        if (!loadState.isCoreReady || !loadState.isQemuReady) {
+                            qemuProcessActive.set(false)
+                            val failureMsg = "Native library initialization failed (${loadState.failedLibrary ?: "unknown"}): ${loadState.userFacingReason()}"
+                            Log.e(TAG, loadState.diagnosticSummary())
+                            sendStatus(
+                                message.replyTo,
+                                QemuIpc.MSG_VM_ERROR,
+                                failureMsg
                             )
                             return
                         }
@@ -483,9 +489,9 @@ class QemuService : Service() {
                                         try {
                                             Thread.sleep(1000L)
                                             if (!telemetryActive.get() || !qemuProcessActive.get()) break
-                                            val fps = RedBoxGfx.nativeGetFps()
-                                            val gw = RedBoxGfx.nativeGetWidth()
-                                            val gh = RedBoxGfx.nativeGetHeight()
+                                            val fps = RedBoxGfx.safeGetFps()
+                                            val gw = RedBoxGfx.safeGetWidth()
+                                            val gh = RedBoxGfx.safeGetHeight()
                                             val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                                 try { powerManager?.currentThermalStatus ?: 0 } catch (_: Throwable) { 0 }
                                             } else 0
@@ -504,7 +510,7 @@ class QemuService : Service() {
                                                 if (desiredHz != lastAutoThermalHz) {
                                                     lastAutoThermalHz = desiredHz
                                                     try {
-                                                        RedBoxGfx.nativeSetRefreshRate(desiredHz)
+                                                        RedBoxGfx.safeSetRefreshRate(desiredHz)
                                                         Log.i(TAG, "v1.5.0 Thermal-aware RGE pacing -> ${desiredHz}Hz (thermal=$thermalStatus)")
                                                     } catch (_: Throwable) {}
                                                 }
@@ -743,6 +749,10 @@ class QemuService : Service() {
                                 )
 
                             if (surface != null && surface.isValid) {
+                                if (!nativeLoadState.isCoreReady) {
+                                    Log.e(TAG, "Ignoring MSG_SET_SURFACE: native libraries are not loaded")
+                                    return
+                                }
                                 if (currentGraphicsEngine != "RGE") {
                                     SDLActivity.setRedBoxRemoteSurface(surface)
                                     nativeSetDisplaySurface(surface)
@@ -822,10 +832,12 @@ class QemuService : Service() {
                         )
 
                         try {
-                            if (currentGraphicsEngine != "RGE") {
-                                SDLActivity.setRedBoxRemoteSurface(null)
+                            if (nativeLoadState.isCoreReady) {
+                                if (currentGraphicsEngine != "RGE") {
+                                    SDLActivity.setRedBoxRemoteSurface(null)
+                                }
+                                nativeSetDisplaySurface(null)
                             }
-                            nativeSetDisplaySurface(null)
                             rgeSurface?.let { old ->
                                 try { old.release() } catch (_: Throwable) {}
                             }
@@ -874,8 +886,8 @@ class QemuService : Service() {
                         val targetFps = message.data.getInt(QemuIpc.KEY_RGE_TARGET_FPS, 0)
                         userRequestedRgeFps = targetFps
                         try {
-                            RedBoxGfx.nativeSetRefreshRate(targetFps)
-                            Log.i(TAG, "v1.5.0 RGE refresh rate updated live -> $targetFps Hz")
+                            RedBoxGfx.safeSetRefreshRate(targetFps)
+                            Log.i(TAG, "v1.5.1 RGE refresh rate updated live -> $targetFps Hz")
                         } catch (error: Throwable) {
                             Log.w(TAG, "Could not update RGE refresh rate", error)
                         }
@@ -934,20 +946,30 @@ class QemuService : Service() {
          * when the service process is created, BEFORE MSG_SET_SURFACE registers
          * the Surface transferred from the UI process.
          */
-        try {
-            SDL.setupJNI()
-            SDL.initialize()
-            SDL.setContext(applicationContext)
+        val loadState = RedBoxNativeLoader.ensureServiceLibrariesLoaded()
+        nativeLoadState = loadState
 
-            Log.i(
-                TAG,
-                "SDL Android bootstrap complete in :qemu PID=${android.os.Process.myPid()}"
-            )
-        } catch (throwable: Throwable) {
+        if (loadState.isCoreReady) {
+            try {
+                SDL.setupJNI()
+                SDL.initialize()
+                SDL.setContext(applicationContext)
+
+                Log.i(
+                    TAG,
+                    "SDL Android bootstrap complete in :qemu PID=${android.os.Process.myPid()}"
+                )
+            } catch (throwable: Throwable) {
+                Log.e(
+                    TAG,
+                    "SDL Android bootstrap failed in :qemu process",
+                    throwable
+                )
+            }
+        } else {
             Log.e(
                 TAG,
-                "SDL Android bootstrap failed in :qemu process",
-                throwable
+                "Skipping SDL bootstrap in :qemu because native libraries failed to load:\n${loadState.diagnosticSummary()}"
             )
         }
 
@@ -975,10 +997,12 @@ class QemuService : Service() {
         qemuExecutor.shutdownNow()
 
         try {
-            if (currentGraphicsEngine != "RGE") {
-                SDLActivity.setRedBoxRemoteSurface(null)
+            if (nativeLoadState.isCoreReady) {
+                if (currentGraphicsEngine != "RGE") {
+                    SDLActivity.setRedBoxRemoteSurface(null)
+                }
+                nativeSetDisplaySurface(null)
             }
-            nativeSetDisplaySurface(null)
         } catch (error: Throwable) {
             Log.w(
                 TAG,

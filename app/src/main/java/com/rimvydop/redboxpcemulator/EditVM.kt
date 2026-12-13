@@ -45,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rimvydop.redboxpcemulator.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,6 +58,8 @@ fun EditVMScreen(
     onSave: (VMModel) -> Unit
 ) {
     val context = LocalContext.current
+    val ioScope = rememberCoroutineScope()
+    var storageBusyMessage by remember { mutableStateOf<String?>(null) }
 
     // Core Identity
     var name by remember(vm) { mutableStateOf(vm.name) }
@@ -133,27 +138,9 @@ fun EditVMScreen(
     // Custom RAM & CPU Modal Option Dialogs
     var showCustomRamDialog by remember { mutableStateOf(false) }
 
-    // Document Name & Permission Helpers
-    fun displayName(uri: Uri): String {
-        return try {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0 && cursor.moveToFirst()) {
-                    cursor.getString(index) ?: uri.lastPathSegment.orEmpty()
-                } else {
-                    uri.lastPathSegment.orEmpty()
-                }
-            } ?: uri.lastPathSegment.orEmpty()
-        } catch (_: Exception) {
-            uri.lastPathSegment.orEmpty()
-        }
-    }
+    // Document Name & Permission Helpers (invoked inside Dispatchers.IO)
+    fun displayName(uri: Uri): String =
+        RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = uri.lastPathSegment.orEmpty()).displayName
 
     fun persistUri(uri: Uri) {
         try {
@@ -169,6 +156,7 @@ fun EditVMScreen(
                 )
             } catch (_: Exception) {
             }
+        } catch (_: Exception) {
         }
     }
 
@@ -176,24 +164,34 @@ fun EditVMScreen(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
-            try {
-                val finalName = newDiskName
-                    .trim()
-                    .ifBlank { "RedBoxDisk.img" }
-                    .let { if (it.endsWith(".img", ignoreCase = true)) it else "$it.img" }
+            val finalName = newDiskName
+                .trim()
+                .ifBlank { "RedBoxDisk.img" }
+                .let { if (it.endsWith(".img", ignoreCase = true)) it else "$it.img" }
+            val requestedSizeGb = newDiskSizeGb
+            val sizeBytes = requestedSizeGb.toLong() * 1024L * 1024L * 1024L
 
-                val sizeBytes = newDiskSizeGb.toLong() * 1024L * 1024L * 1024L
-                context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                    Os.ftruncate(pfd.fileDescriptor, sizeBytes)
-                } ?: throw IllegalStateException("Could not open new disk file")
-
-                persistUri(uri)
-                diskImage = uri.toString()
-                diskImageName = finalName
-
-                Toast.makeText(context, "Created $finalName (${newDiskSizeGb} GB)", Toast.LENGTH_LONG).show()
-            } catch (error: Exception) {
-                Toast.makeText(context, "Could not create disk: ${error.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+            storageBusyMessage = "Creating $finalName ($requestedSizeGb GB)..."
+            ioScope.launch {
+                val errorMsg = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                            Os.ftruncate(pfd.fileDescriptor, sizeBytes)
+                        } ?: throw IllegalStateException("Could not open new disk file")
+                        persistUri(uri)
+                        null
+                    } catch (error: Throwable) {
+                        error.message ?: "unknown error"
+                    }
+                }
+                storageBusyMessage = null
+                if (errorMsg == null) {
+                    diskImage = uri.toString()
+                    diskImageName = finalName
+                    Toast.makeText(context, "Created $finalName ($requestedSizeGb GB)", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "Could not create disk: $errorMsg", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -202,9 +200,16 @@ fun EditVMScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            persistUri(uri)
             diskImage = uri.toString()
-            diskImageName = displayName(uri)
+            storageBusyMessage = "Reading disk file details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                diskImageName = resolvedName
+                storageBusyMessage = null
+            }
         }
     }
 
@@ -212,9 +217,16 @@ fun EditVMScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            persistUri(uri)
             isoImage = uri.toString()
-            isoImageName = displayName(uri)
+            storageBusyMessage = "Reading ISO file details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                isoImageName = resolvedName
+                storageBusyMessage = null
+            }
         }
     }
 
@@ -222,9 +234,16 @@ fun EditVMScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            persistUri(uri)
             driverIsoImage = uri.toString()
-            driverIsoImageName = displayName(uri)
+            storageBusyMessage = "Reading driver ISO details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                driverIsoImageName = resolvedName
+                storageBusyMessage = null
+            }
         }
     }
 
@@ -232,33 +251,64 @@ fun EditVMScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            persistUri(uri)
             sharedDiskImage = uri.toString()
-            sharedDiskImageName = displayName(uri)
+            storageBusyMessage = "Reading shared drive details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                sharedDiskImageName = resolvedName
+                storageBusyMessage = null
+            }
         }
     }
 
     fun importFileToSharedFolder(uri: Uri) {
-        try {
-            val safeName = File(displayName(uri)).name.ifBlank { "shared_file" }
-            val sharedFolder = File(context.filesDir, "redbox_shared")
-            sharedFolder.mkdirs()
-            val destination = File(sharedFolder, safeName)
+        storageBusyMessage = "Importing file to Shared Folder..."
+        ioScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                var tempFile: File? = null
+                try {
+                    val safeName = File(displayName(uri)).name
+                        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                        .ifBlank { "shared_file" }
+                    val sharedFolder = File(context.filesDir, "redbox_shared")
+                    sharedFolder.mkdirs()
+                    val destination = File(sharedFolder, safeName)
+                    tempFile = File(sharedFolder, ".${safeName}.tmp")
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                destination.outputStream().use { output ->
-                    input.copyTo(output)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            RedBoxSafeIo.copyStreamBuffered(input, output)
+                        }
+                    } ?: throw IllegalStateException("Could not open selected file")
+
+                    if (destination.exists()) {
+                        destination.delete()
+                    }
+                    if (!tempFile.renameTo(destination)) {
+                        tempFile.copyTo(destination, overwrite = true)
+                        tempFile.delete()
+                    }
+                    tempFile = null
+                    Pair(safeName, null as String?)
+                } catch (error: Throwable) {
+                    try { tempFile?.delete() } catch (_: Throwable) {}
+                    Pair(null as String?, error.message ?: "unknown error")
                 }
-            } ?: throw IllegalStateException("Could not open selected file")
-
-            sharedFolderEnabled = true
-            sharedFolderLastFileName = safeName
-            sharedDiskImage = ""
-            sharedDiskImageName = ""
-
-            Toast.makeText(context, "Added $safeName to Shared Folder", Toast.LENGTH_SHORT).show()
-        } catch (error: Exception) {
-            Toast.makeText(context, "Could not add file: ${error.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+            }
+            storageBusyMessage = null
+            val (safeName, errorMsg) = outcome
+            if (safeName != null) {
+                sharedFolderEnabled = true
+                sharedFolderLastFileName = safeName
+                sharedDiskImage = ""
+                sharedDiskImageName = ""
+                Toast.makeText(context, "Added $safeName to Shared Folder", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Could not add file: ${errorMsg ?: "unknown error"}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -274,9 +324,16 @@ fun EditVMScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            persistUri(uri)
             usbDriveImage = uri.toString()
-            usbDriveImageName = displayName(uri)
+            storageBusyMessage = "Reading USB drive image details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                usbDriveImageName = resolvedName
+                storageBusyMessage = null
+            }
         }
     }
 
@@ -573,7 +630,7 @@ fun EditVMScreen(
 
                     Button(
                         onClick = { saveCurrentModel() },
-                        enabled = name.trim().isNotEmpty(),
+                        enabled = name.trim().isNotEmpty() && storageBusyMessage == null,
                         modifier = Modifier
                             .weight(1.5f)
                             .height(48.dp),
@@ -582,7 +639,12 @@ fun EditVMScreen(
                     ) {
                         Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp), tint = Color.White)
                         Spacer(Modifier.width(8.dp))
-                        Text("SAVE CHANGES", fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 1.sp)
+                        Text(
+                            if (storageBusyMessage != null) "FINISHING STORAGE..." else "SAVE CHANGES",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            letterSpacing = 1.sp
+                        )
                     }
                 }
             }
@@ -596,6 +658,33 @@ fun EditVMScreen(
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            storageBusyMessage?.let { statusMsg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = RedBoxSurfaceElevated,
+                    border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = RedBoxCrimson
+                        )
+                        Text(
+                            text = statusMsg,
+                            color = RedBoxTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
             // ================================================================
             // HERO IDENTITY CARD (NAME & ARCHITECTURE)
             // ================================================================

@@ -378,17 +378,17 @@ object RedBoxFullBackupCodec {
         nowEpochMs: Long = System.currentTimeMillis()
     ): String {
         val vmArray = JSONArray()
-        vms.forEach { vm ->
+        vms.take(RedBoxSafeIo.MAX_BACKUP_VM_COUNT).forEach { vm ->
             vmArray.put(RedBoxVmJsonCodec.toExportJson(sanitizeVmForBackup(vm)))
         }
         val root = JSONObject().apply {
             put("type", BACKUP_TYPE)
-            put("redboxVersion", "1.5.0")
+            put("redboxVersion", "1.5.1")
             put("exportedAtEpochMs", nowEpochMs)
-            put("profileName", profileName)
+            put("profileName", profileName.take(64))
             put("darkTheme", darkTheme)
             put("themePackId", themePackId)
-            put("toolbarLayout", toolbarSerialized)
+            put("toolbarLayout", toolbarSerialized.take(2048))
             put("aiProviderId", aiProviderId)
             put("vms", vmArray)
         }
@@ -396,25 +396,31 @@ object RedBoxFullBackupCodec {
     }
 
     fun parseBackupJson(raw: String): RedBoxFullBackupData? {
+        if (raw.length > RedBoxSafeIo.MAX_FULL_BACKUP_JSON_BYTES) {
+            return null
+        }
         return try {
             val obj = JSONObject(raw)
             val vmsArr = obj.optJSONArray("vms") ?: return null
-            val vms = buildList {
-                for (i in 0 until vmsArr.length()) {
+            val limit = minOf(vmsArr.length(), RedBoxSafeIo.MAX_BACKUP_VM_COUNT)
+            val vms = buildList(limit) {
+                for (i in 0 until limit) {
                     val item = vmsArr.optJSONObject(i) ?: continue
                     add(RedBoxVmJsonCodec.fromJson(item))
                 }
             }
             RedBoxFullBackupData(
-                formatVersion = obj.optString("redboxVersion", "1.5.0"),
+                formatVersion = obj.optString("redboxVersion", "1.5.1"),
                 exportedAtEpochMs = obj.optLong("exportedAtEpochMs", 0L),
-                profileName = obj.optString("profileName", "User").ifBlank { "User" },
+                profileName = obj.optString("profileName", "User").take(64).ifBlank { "User" },
                 darkTheme = obj.optBoolean("darkTheme", true),
                 themePackId = obj.optString("themePackId", RedBoxThemePack.DEFAULT.id),
-                toolbarSerialized = obj.optString("toolbarLayout", ""),
+                toolbarSerialized = obj.optString("toolbarLayout", "").take(2048),
                 aiProviderId = obj.optString("aiProviderId", RedBoxAiProvider.OFFLINE.id),
                 vms = vms
             )
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }

@@ -68,6 +68,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Slider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -82,7 +83,11 @@ import androidx.compose.material.icons.filled.Storage
 import com.rimvydop.redboxpcemulator.ui.theme.*
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.PaddingValues
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 import java.io.File
@@ -173,50 +178,81 @@ fun CreateVMScreen(
     var networkModeMenu by remember { mutableStateOf(false) }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val ioScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     var createStep by remember { mutableStateOf(0) }
     var selectedOs by remember { mutableStateOf("Windows") }
+    var storageBusyMessage by remember { mutableStateOf<String?>(null) }
+
+    fun persistSafUriReadWrite(uri: android.net.Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun persistSafUriReadOnly(uri: android.net.Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+    }
 
     val createDiskLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
-            try {
-                val finalName = newDiskName
-                    .trim()
-                    .ifBlank { "RedBoxDisk.img" }
-                    .let { if (it.endsWith(".img", ignoreCase = true)) it else "$it.img" }
+            val finalName = newDiskName
+                .trim()
+                .ifBlank { "RedBoxDisk.img" }
+                .let { if (it.endsWith(".img", ignoreCase = true)) it else "$it.img" }
+            val requestedSizeGb = newDiskSizeGb
+            val sizeBytes = requestedSizeGb.toLong() * 1024L * 1024L * 1024L
 
-                val sizeBytes = newDiskSizeGb.toLong() * 1024L * 1024L * 1024L
-
-                context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                    Os.ftruncate(pfd.fileDescriptor, sizeBytes)
-                } ?: throw IllegalStateException("Could not open the new disk file")
-
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
-                } catch (_: Exception) {
-                    // Some document providers do not expose persistable permissions.
+            storageBusyMessage = "Creating $finalName ($requestedSizeGb GB)..."
+            ioScope.launch {
+                val errorMsg = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                            Os.ftruncate(pfd.fileDescriptor, sizeBytes)
+                        } ?: throw IllegalStateException("Could not open the new disk file")
+                        persistSafUriReadWrite(uri)
+                        null
+                    } catch (error: Throwable) {
+                        error.message ?: error.javaClass.simpleName
+                    }
                 }
-
-                diskImage = uri.toString()
-                diskImageName = finalName
-
-                Toast.makeText(
-                    context,
-                    "Created $finalName (${newDiskSizeGb} GB)",
-                    Toast.LENGTH_LONG
-                ).show()
-            } catch (error: Exception) {
-                Toast.makeText(
-                    context,
-                    "Could not create disk: ${error.message ?: "unknown error"}",
-                    Toast.LENGTH_LONG
-                ).show()
+                storageBusyMessage = null
+                if (errorMsg == null) {
+                    diskImage = uri.toString()
+                    diskImageName = finalName
+                    Toast.makeText(
+                        context,
+                        "Created $finalName ($requestedSizeGb GB)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Could not create disk: $errorMsg",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -226,30 +262,14 @@ fun CreateVMScreen(
     ) { uri ->
         if (uri != null) {
             diskImage = uri.toString()
-
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-                // Some providers do not support persistable permissions.
-            }
-
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex =
-                        cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        diskImageName = cursor.getString(nameIndex)
-                    }
+            storageBusyMessage = "Reading disk file details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSafUriReadWrite(uri)
+                    RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = "Selected disk").displayName
                 }
+                diskImageName = resolvedName
+                storageBusyMessage = null
             }
         }
     }
@@ -259,30 +279,14 @@ fun CreateVMScreen(
     ) { uri ->
         if (uri != null) {
             isoImage = uri.toString()
-
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-                // Some providers do not support persistable permissions.
-            }
-
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex =
-                        cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        isoImageName = cursor.getString(nameIndex)
-                    }
+            storageBusyMessage = "Reading ISO file details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSafUriReadOnly(uri)
+                    RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = "Selected ISO").displayName
                 }
+                isoImageName = resolvedName
+                storageBusyMessage = null
             }
         }
     }
@@ -292,30 +296,14 @@ fun CreateVMScreen(
     ) { uri ->
         if (uri != null) {
             driverIsoImage = uri.toString()
-
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-                // Some providers do not support persistable permissions.
-            }
-
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex =
-                        cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        driverIsoImageName = cursor.getString(nameIndex)
-                    }
+            storageBusyMessage = "Reading driver ISO details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSafUriReadOnly(uri)
+                    RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = "Driver ISO").displayName
                 }
+                driverIsoImageName = resolvedName
+                storageBusyMessage = null
             }
         }
     }
@@ -325,89 +313,80 @@ fun CreateVMScreen(
     ) { uri ->
         if (uri != null) {
             sharedDiskImage = uri.toString()
-
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) {
+            storageBusyMessage = "Reading shared drive details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSafUriReadWrite(uri)
+                    RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = "Shared disk").displayName
                 }
-            }
-
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        sharedDiskImageName = cursor.getString(nameIndex)
-                    }
-                }
+                sharedDiskImageName = resolvedName
+                storageBusyMessage = null
             }
         }
     }
 
     fun importFileToSharedFolder(uri: android.net.Uri) {
-        try {
-            var displayName = uri.lastPathSegment ?: "shared_file"
+        storageBusyMessage = "Importing file to RedBox Shared Folder..."
+        ioScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                var tempFile: File? = null
+                try {
+                    val meta = RedBoxSafeIo.queryDocumentMeta(
+                        context = context,
+                        uri = uri,
+                        fallbackName = uri.lastPathSegment ?: "shared_file"
+                    )
+                    val safeName = File(meta.displayName).name
+                        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                        .ifBlank { "shared_file" }
+                    val sharedFolder = File(context.filesDir, "redbox_shared")
+                    sharedFolder.mkdirs()
 
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (index >= 0) {
-                        displayName = cursor.getString(index) ?: displayName
+                    val destination = File(sharedFolder, safeName)
+                    tempFile = File(sharedFolder, ".${safeName}.tmp")
+
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            RedBoxSafeIo.copyStreamBuffered(input, output)
+                        }
+                    } ?: throw IllegalStateException("Could not open selected file")
+
+                    if (destination.exists()) {
+                        destination.delete()
                     }
+                    if (!tempFile.renameTo(destination)) {
+                        tempFile.copyTo(destination, overwrite = true)
+                        tempFile.delete()
+                    }
+                    tempFile = null
+                    Pair(safeName, null as String?)
+                } catch (error: Throwable) {
+                    try { tempFile?.delete() } catch (_: Throwable) {}
+                    Pair(null as String?, error.message ?: "unknown error")
                 }
             }
+            storageBusyMessage = null
+            val (safeName, errorMsg) = outcome
+            if (safeName != null) {
+                sharedFolderEnabled = true
+                sharedFolderLastFileName = safeName
 
-            val safeName = File(displayName).name.ifBlank { "shared_file" }
-            val sharedFolder = File(context.filesDir, "redbox_shared")
-            sharedFolder.mkdirs()
+                // Part 2 uses either a selected second disk OR the VVFAT shared folder.
+                sharedDiskImage = ""
+                sharedDiskImageName = ""
 
-            val destination = File(sharedFolder, safeName)
-
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                destination.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: throw IllegalStateException("Could not open selected file")
-
-            sharedFolderEnabled = true
-            sharedFolderLastFileName = safeName
-
-            // Part 2 uses either a selected second disk OR the VVFAT shared folder.
-            sharedDiskImage = ""
-            sharedDiskImageName = ""
-
-            Toast.makeText(
-                context,
-                "Added $safeName to RedBox Shared Folder",
-                Toast.LENGTH_SHORT
-            ).show()
-        } catch (error: Exception) {
-            Toast.makeText(
-                context,
-                "Could not add file: ${error.message ?: "unknown error"}",
-                Toast.LENGTH_LONG
-            ).show()
+                Toast.makeText(
+                    context,
+                    "Added $safeName to RedBox Shared Folder",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Could not add file: ${errorMsg ?: "unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -424,32 +403,14 @@ fun CreateVMScreen(
     ) { uri ->
         if (uri != null) {
             usbDriveImage = uri.toString()
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) {}
-            }
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        usbDriveImageName = cursor.getString(nameIndex) ?: ""
-                    }
+            storageBusyMessage = "Reading USB drive image details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistSafUriReadWrite(uri)
+                    RedBoxSafeIo.queryDocumentMeta(context, uri, fallbackName = "USB drive").displayName
                 }
+                usbDriveImageName = resolvedName
+                storageBusyMessage = null
             }
         }
     }
@@ -553,7 +514,8 @@ fun CreateVMScreen(
                     }
 
                     Text("CPU Model (Atom N270 & Above)", fontWeight = FontWeight.SemiBold)
-                    RedBoxCpuCatalog.models.chunked(3).forEach { rowModels ->
+                    val cpuModelRows = remember { RedBoxCpuCatalog.models.chunked(3) }
+                    cpuModelRows.forEach { rowModels ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -960,7 +922,7 @@ fun CreateVMScreen(
                                     )
                                     onVMCreated(newVM)
                                 },
-                                enabled = vmName.isNotBlank(),
+                                enabled = vmName.isNotBlank() && storageBusyMessage == null,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp),
@@ -972,7 +934,10 @@ fun CreateVMScreen(
                                     disabledContentColor = RedBoxTextMuted
                                 )
                             ) {
-                                Text("Create VM", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (storageBusyMessage != null) "Finishing storage..." else "Create VM",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -986,10 +951,36 @@ fun CreateVMScreen(
                 .background(background)
                 .verticalScroll(scrollState)
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .animateContentSize(animationSpec = tween(durationMillis = 260)),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            storageBusyMessage?.let { statusMsg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = surfaceVariant,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, red.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = red
+                        )
+                        Text(
+                            text = statusMsg,
+                            color = RedBoxTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),
@@ -1050,7 +1041,8 @@ fun CreateVMScreen(
                         surface
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RedBoxOsPresetCatalog.presets.chunked(2).forEach { rowPresets ->
+                            val presetRows = remember { RedBoxOsPresetCatalog.presets.chunked(2) }
+                            presetRows.forEach { rowPresets ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)

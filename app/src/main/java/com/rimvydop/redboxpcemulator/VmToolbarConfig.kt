@@ -217,7 +217,7 @@ object VmLiveLogCollector {
                 "logcat",
                 "-d",
                 "-t",
-                "90",
+                RedBoxSafeIo.MAX_LOGCAT_LINES.toString(),
                 "-v",
                 "time",
                 "-s",
@@ -225,16 +225,26 @@ object VmLiveLogCollector {
                 "RedBoxQemuService:I",
                 "RedBoxQEMU-STDERR:E",
                 "RedBoxRGE:I",
-                "RedBoxDisplay:I"
+                "RedBoxDisplay:I",
+                "RedBoxNativeLoader:I"
             ).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val output = process.inputStream.use { stream ->
+                RedBoxSafeIo.readTailLogLinesBounded(
+                    inputStream = stream,
+                    maxBytes = RedBoxSafeIo.MAX_LOGCAT_BYTES,
+                    maxLines = RedBoxSafeIo.MAX_LOGCAT_LINES
+                )
+            }
             process.waitFor()
-            output.trim()
+            output
+        } catch (_: OutOfMemoryError) {
+            "(Live logcat omitted to protect memory)"
         } catch (error: Throwable) {
             "(Live logcat unavailable: ${error.message ?: "restricted"})"
         }
 
-        return buildString {
+        val estimatedSize = supportReport.length + liveQemuLines.length + 128
+        return buildString(estimatedSize) {
             appendLine("=== REDBOX SESSION EVENTS ===")
             appendLine(supportReport)
             appendLine()
