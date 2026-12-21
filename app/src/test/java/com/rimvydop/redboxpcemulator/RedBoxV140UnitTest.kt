@@ -84,16 +84,20 @@ class RedBoxV140UnitTest {
     @Test
     fun toolbarConfig_includesV14ControlsAndUpgradesLegacyConfigs() {
         val defaults = VmToolbarConfigStore.defaultEntries()
-        assertTrue(defaults.any { it.action == VmToolbarAction.KEYS_BAR && it.enabled })
-        assertTrue(defaults.any { it.action == VmToolbarAction.TOUCH_MODE && it.enabled })
-        assertTrue(defaults.any { it.action == VmToolbarAction.SCALING && it.enabled })
+        // v2.0.0 streamlined default toolbar has exactly: Keys, HUD, Settings, Logs, Rec, Stop, Hide
+        assertTrue(defaults.any { it.action == VmToolbarAction.KEYS && it.enabled })
+        assertTrue(defaults.any { it.action == VmToolbarAction.HUD && it.enabled })
+        assertTrue(defaults.any { it.action == VmToolbarAction.SETTINGS && it.enabled })
+        assertTrue(defaults.any { it.action == VmToolbarAction.KEYS_BAR })
+        assertTrue(defaults.any { it.action == VmToolbarAction.TOUCH_MODE })
+        assertTrue(defaults.any { it.action == VmToolbarAction.SCALING })
 
-        // Existing v1.3.0 saved toolbar config must automatically append v1.4.0 actions
+        // Existing saved toolbar config must automatically append newly added actions
         val upgraded = VmToolbarConfigStore.deserialize("keys:1,mouse:1,cdrom:1,logs:1,screenshot:1")
         assertEquals(VmToolbarAction.entries.size, upgraded.size)
-        assertTrue(upgraded.any { it.action == VmToolbarAction.KEYS_BAR && it.enabled })
-        assertTrue(upgraded.any { it.action == VmToolbarAction.TOUCH_MODE && it.enabled })
-        assertTrue(upgraded.any { it.action == VmToolbarAction.SCALING && it.enabled })
+        assertTrue(upgraded.any { it.action == VmToolbarAction.KEYS_BAR })
+        assertTrue(upgraded.any { it.action == VmToolbarAction.TOUCH_MODE })
+        assertTrue(upgraded.any { it.action == VmToolbarAction.SCALING })
     }
 
     @Test
@@ -120,36 +124,36 @@ class RedBoxV140UnitTest {
 
     @Test
     fun memoryGuard_preventsLmkdOomAndClampsExcessiveTcgCache() {
-        // 8 GB tablet requesting 4096 MB RAM + 1024 MB TCG cache -> TCG clamped to 256 MB
+        // 8 GB tablet requesting 4096 MB RAM + 1024 MB TCG cache -> keeps full 4096 MB RAM, clamps TCG to 512 MB
         val eightGb = RedBoxMemoryGuard.computeSafeBudget(
             requestedRamMb = 4096,
             requestedTcgCacheMb = 1024,
             hostTotalRamMb = 8192,
-            hostAvailRamMb = 4200
-        )
-        assertEquals(256, eightGb.effectiveTcgCacheMb)
-        assertTrue(eightGb.wasClamped)
-        assertTrue(eightGb.effectiveRamMb <= 4096)
-
-        // 6 GB device with tight free RAM -> clamps RAM safely below OOM cliff
-        val sixGbTight = RedBoxMemoryGuard.computeSafeBudget(
-            requestedRamMb = 4096,
-            requestedTcgCacheMb = 1024,
-            hostTotalRamMb = 6144,
             hostAvailRamMb = 2200
         )
-        assertEquals(256, sixGbTight.effectiveTcgCacheMb)
-        assertTrue("Expected RAM clamp on 6 GB tight host", sixGbTight.effectiveRamMb < 4096)
-        assertTrue(sixGbTight.effectiveRamMb >= 1024)
+        assertEquals(4096, eightGb.effectiveRamMb)
+        assertEquals(512, eightGb.effectiveTcgCacheMb)
+        assertTrue(eightGb.wasClamped)
 
-        // 12 GB flagship with generous headroom -> keeps 3072 MB RAM + 512 MB TCG intact
+        // 4 GB phone requesting 4096 MB RAM -> clamps RAM safely below OOM cliff (<= 2048 MB)
+        val fourGbTight = RedBoxMemoryGuard.computeSafeBudget(
+            requestedRamMb = 4096,
+            requestedTcgCacheMb = 512,
+            hostTotalRamMb = 4096,
+            hostAvailRamMb = 1800
+        )
+        assertEquals(128, fourGbTight.effectiveTcgCacheMb)
+        assertTrue("Expected RAM clamp on 4 GB host", fourGbTight.effectiveRamMb <= 2048)
+        assertTrue(fourGbTight.effectiveRamMb >= 1024)
+
+        // 12 GB flagship with generous headroom -> keeps 4096 MB RAM + 512 MB TCG intact
         val flagship = RedBoxMemoryGuard.computeSafeBudget(
-            requestedRamMb = 3072,
+            requestedRamMb = 4096,
             requestedTcgCacheMb = 512,
             hostTotalRamMb = 12288,
             hostAvailRamMb = 6500
         )
-        assertEquals(3072, flagship.effectiveRamMb)
+        assertEquals(4096, flagship.effectiveRamMb)
         assertEquals(512, flagship.effectiveTcgCacheMb)
         assertFalse(flagship.wasClamped)
     }
@@ -239,7 +243,7 @@ class RedBoxV140UnitTest {
         assertTrue(portReply.contains("tcp:2222-22"))
 
         val infoReply = RedBoxAiEngine.generateOfflineReply("Tell me RedBox info", listOf(slowWin10), deviceSummary = "Test Tablet")
-        assertTrue(infoReply.contains("v1.5.0"))
+        assertTrue(infoReply.contains("v2.0.0"))
         assertTrue(infoReply.contains("Test Tablet"))
         assertTrue(infoReply.contains("paypal.me/RimvydopLTU"))
         assertEquals("https://paypal.me/RimvydopLTU", REDBOX_PAYPAL_DONATE_URL)

@@ -188,10 +188,73 @@ data class SafeVmMemoryBudget(
 )
 
 /**
- * Protects isolated :qemu VMs from Android lmkd SIGKILL ("VM unexpectedly stopped")
- * and severe ZRAM swap lag by clamping guest RAM + TCG JIT cache to safe host headroom.
+ * Exact QEMU x86/x86_64 guest memory split below vs above the 4 GiB physical boundary.
+ *
+ * Background:
+ * - Upstream QEMU q35 aligns default below-4G RAM down to 2048 MB (2.0 GiB) whenever guest RAM
+ *   exceeds 2.75 GiB, pushing the remainder above 4 GiB — causing 32-bit Windows or guests with
+ *   32-bit addressing limits to show ~1.8-2.0 GB "Hardware Reserved" and only 2.0 GB usable!
+ * - Explicitly setting max-ram-below-4g=2816M on q35 (exact boundary below PCIEXBAR at 0xb0000000)
+ *   or 3584M on pc/i440FX (exact boundary below PCI MMIO at 0xe0000000) maximizes usable low memory
+ *   while preserving full above-4G RAM for 64-bit Windows & Linux!
+ */
+data class GuestMemoryLayout(
+    val totalRamMb: Int,
+    val maxRamBelow4gMb: Int,
+    val below4gMb: Int,
+    val above4gMb: Int
+)
+
+/**
+ * Protects isolated :qemu VMs from Android lmkd SIGKILL while preserving full user-configured
+ * guest RAM (e.g. full 4096 MB on 6 GB & 8 GB Android devices whose kernel/modem carveouts
+ * reduce ActivityManager.MemoryInfo.totalMem to ~5400-7600 MB, and 8192 MB on 12 GB+ devices).
  */
 object RedBoxMemoryGuard {
+    /**
+     * Parses strings like "4096 MB", "4096", "4 GB", or "4.5 GB" into exact megabytes.
+     */
+    fun parseRamMb(raw: String, fallbackMb: Int = 1024): Int {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return fallbackMb
+        val lower = trimmed.lowercase()
+        val numMatch = Regex("""(\d+(?:\.\d+)?)""").find(lower) ?: return fallbackMb
+        val value = numMatch.groupValues[1].toDoubleOrNull() ?: return fallbackMb
+        val mb = if (lower.contains("gb") || (value <= 32.0 && !lower.contains("mb"))) {
+            (value * 1024.0).toInt()
+        } else {
+            value.toInt()
+        }
+        return mb.coerceAtLeast(128)
+    }
+
+    /**
+     * Computes the exact QEMU below-4G / above-4G guest RAM layout for pc (i440FX) and q35.
+     */
+    fun computeGuestMemoryLayout(guestRamMb: Int, machineType: String): GuestMemoryLayout {
+        val total = guestRamMb.coerceAtLeast(128)
+        if (machineType == "isapc" || total <= 2048) {
+            return GuestMemoryLayout(
+                totalRamMb = total,
+                maxRamBelow4gMb = 0,
+                below4gMb = total,
+                above4gMb = 0
+            )
+        }
+        val capBelow4g = when (machineType) {
+            "q35" -> 2816 // 0xb0000000 (2.75 GiB) — right below Q35 PCIEXBAR (0xb0000000..0xbfffffff)
+            else -> 3584  // 0xe0000000 (3.50 GiB) — right below i440FX 32-bit PCI MMIO hole
+        }
+        val below = minOf(total, capBelow4g)
+        val above = (total - below).coerceAtLeast(0)
+        return GuestMemoryLayout(
+            totalRamMb = total,
+            maxRamBelow4gMb = capBelow4g,
+            below4gMb = below,
+            above4gMb = above
+        )
+    }
+
     fun computeSafeBudget(
         requestedRamMb: Int,
         requestedTcgCacheMb: Int,
@@ -204,25 +267,31 @@ object RedBoxMemoryGuard {
             else -> 256
         }
         if (hostTotalRamMb <= 0) {
-            val cappedTcg = minOf(validReqTcg, 256)
+            val cappedTcg = minOf(validReqTcg, 512)
             return SafeVmMemoryBudget(safeReqRam, cappedTcg, cappedTcg != validReqTcg)
         }
 
+        // Generous TCG JIT cache caps scaled by reported physical RAM
         val maxTcgMb = when {
             hostTotalRamMb <= 4600 -> 128
-            hostTotalRamMb <= 9000 -> 256
-            else -> 512
+            hostTotalRamMb <= 6500 -> 256
+            hostTotalRamMb <= 10500 -> 512
+            else -> 1024
         }
         val effectiveTcg = minOf(validReqTcg, maxTcgMb)
 
-        val maxProcessMb = maxOf(512, (hostTotalRamMb * 62) / 100)
-        val availCeilingMb = if (hostAvailRamMb > 0) {
-            maxOf(512, hostAvailRamMb + 768)
-        } else {
-            maxProcessMb
+        // Android MemoryInfo.totalMem excludes Qualcomm/MediaTek modem+DSP+GPU carveouts (~400-700 MB):
+        //  - 4 GB phone (reports ~3700-4096 MB) -> reserve 1800 + 128 TCG -> max 2048 MB (zero lmkd kills!)
+        //  - 6 GB tablet/phone (reports ~5400-5900 MB) -> reserve 1024 + 256 TCG -> max 4120-4620 MB (full 4096 MB UNCLAMPED!)
+        //  - 8 GB tablet (reports ~7300-7900 MB) -> reserve 1400 + 512 TCG -> max 5388-5988 MB (full 4096 & 5120 MB UNCLAMPED!)
+        //  - 12 GB flagship (reports ~11200-12288 MB) -> reserve 2000 + 512 TCG -> max 8688-9776 MB (full 8192 MB UNCLAMPED!)
+        val osReserveMb = when {
+            hostTotalRamMb <= 4600 -> 1800
+            hostTotalRamMb <= 6500 -> 1024
+            hostTotalRamMb <= 10500 -> 1400
+            else -> 2000
         }
-        val safeTotalForVm = minOf(maxProcessMb, availCeilingMb)
-        val maxGuestRamMb = maxOf(256, safeTotalForVm - effectiveTcg - 256)
+        val maxGuestRamMb = maxOf(512, hostTotalRamMb - osReserveMb - effectiveTcg)
         val effectiveRam = if (safeReqRam > maxGuestRamMb) {
             maxOf(256, (maxGuestRamMb / 128) * 128)
         } else {

@@ -22,23 +22,34 @@ enum class VmToolbarAction(
     val description: String,
     val defaultEnabled: Boolean
 ) {
+    // v2.0.0 Clean Default Toolbar (7 essential controls): Keys, HUD, Settings, Logs, Rec, Stop, Hide
     KEYS("keys", "Keys", "Open on-screen keyboard", true),
-    KEYS_BAR("keys_bar", "PC Keys", "Floating Ctrl+Alt+Del, Win, Alt+Tab, F-keys bar", true),
-    MOUSE("mouse", "Mouse", "Toggle touchpad / touch input", true),
-    TOUCH_MODE("touch_mode", "Touch", "Switch Direct Touch (Tablet) vs Trackpad", true),
-    PAD("pad", "Pad", "Toggle on-screen touch gamepad", true),
     HUD("hud", "HUD", "Toggle live RGE FPS & telemetry HUD", true),
-    SCALING("scaling", "Aspect", "Display scaling (Fit / 4:3 / 16:9 / Fill)", true),
-    CRT_FILTER("crt", "CRT", "Retro CRT scanlines / Amber / Green display filter", false),
-    CDROM("cdrom", "CD-ROM", "Change or eject Primary & Driver ISOs", true),
-    SCREENSHOT("screenshot", "Shot", "Capture VM screen screenshot (PNG)", true),
-    LOGS("logs", "Logs", "View live QEMU & RedBox diagnostic logs", true),
-    FPS("fps", "FPS", "Live RGE/display refresh rate target", true),
-    REFRESH("refresh", "Refresh", "Force display surface redraw", true),
     SETTINGS("settings", "Settings", "Touchpad speed, scaling & toolbar options", true),
+    LOGS("logs", "Logs", "View live QEMU & RedBox diagnostic logs", true),
+    RECORD("record", "Rec", "Record live VM screen to HD MP4 video", true),
     STOP("stop", "Stop", "Shutdown virtual machine", true),
-    BACK("back", "RedBox", "Return to RedBox UI (keeps VM running)", true),
-    HIDE("hide", "Hide", "Collapse floating toolbar", true);
+    HIDE("hide", "Hide", "Collapse floating toolbar", true),
+
+    // Additional power tools (toggleable anytime from Edit Bar)
+    KEYS_BAR("keys_bar", "PC Keys", "Floating Ctrl+Alt+Del, Win, Alt+Tab, F-keys bar", false),
+    MOUSE("mouse", "Mouse", "Toggle touchpad / touch input", false),
+    TOUCH_MODE("touch_mode", "Touch", "Switch Direct Touch (Tablet) vs Trackpad", false),
+    PAD("pad", "Pad", "Toggle on-screen touch gamepad", false),
+    SCALING("scaling", "Aspect", "Display scaling (Fit / 4:3 / 16:9 / Fill)", false),
+    CRT_FILTER("crt", "Shader", "RGE v3.0 GPU Shaders (CAS Sharp / Pixel / CRT)", false),
+    PAUSE("pause", "Pause", "Live pause / resume running VM", false),
+    SNAPSHOTS("snapshots", "Snaps", "Save, restore & delete live QCOW2 VM snapshots", false),
+    CDROM("cdrom", "CD-ROM", "Live hot-swap or eject Primary & Driver ISOs", false),
+    MONITOR("monitor", "Monitor", "Interactive QEMU Monitor (HMP) console", false),
+    SCREENSHOT("screenshot", "Shot", "Capture VM screen screenshot (PNG)", false),
+    PORTAL("portal", "Portal", "Host↔Guest Dropzone, Two-Way Clipboard & AirView Stream", false),
+    PIP("pip", "PiP", "Float VM in Picture-in-Picture mini window", false),
+    EXT_DISPLAY("ext_display", "Ext Disp", "HDMI / USB-C External Monitor Desktop Mode", false),
+    POINTER_CAPTURE("ptr_capture", "Lock Mouse", "Capture physical USB/Bluetooth mouse (1:1)", false),
+    FPS("fps", "FPS", "Live RGE/display refresh rate target", false),
+    REFRESH("refresh", "Refresh", "Force display surface redraw", false),
+    BACK("back", "RedBox", "Return to RedBox UI (keeps VM running)", false);
 
     companion object {
         fun fromId(id: String): VmToolbarAction? =
@@ -52,7 +63,7 @@ data class VmToolbarEntry(
 )
 
 object VmToolbarConfigStore {
-    private const val PREFS_NAME = "redbox_toolbar_prefs_v1"
+    private const val PREFS_NAME = "redbox_toolbar_prefs_v2"
     private const val KEY_LAYOUT = "toolbar_layout"
 
     fun defaultEntries(): List<VmToolbarEntry> =

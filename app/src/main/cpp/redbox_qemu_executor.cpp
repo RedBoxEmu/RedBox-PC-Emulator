@@ -18,6 +18,8 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/utsname.h>
 #include <sched.h>
 #include <sstream>
 #include <cstdio>
@@ -364,6 +366,16 @@ static bool g_virtioBalloon = false;
 static std::string g_usbDriveUri;
 static std::string g_usbDriveName;
 
+// v2.0.0 Milestone 1 Core Engine options (set via nativeConfigureV20Engine before launch)
+static std::string g_qmpSocketPath;
+static bool g_sandboxMode = false;
+static std::string g_floppyUri;
+static std::string g_floppyName;
+static std::string g_sharedFolderMode = "VVFAT";
+static bool g_enableKvm = false;
+static std::string g_uefiVarsPath;
+static std::string g_guestArchitecture = "x86_64";
+
 static bool parseDisplayResolution(const std::string& raw, int& outW, int& outH) {
     if (raw.empty() || raw == "Auto") return false;
     size_t xPos = raw.find('x');
@@ -462,6 +474,10 @@ static void stopRedBoxRgeCapture() {
     redbox_rge_stop();
 }
 static QemuSystemShutdownRequestFunc qemuSystemShutdownRequest = nullptr;
+typedef void (*QemuSystemPowerdownRequestFunc)(void);
+typedef void (*QemuSystemResetRequestFunc)(int reason);
+static QemuSystemPowerdownRequestFunc qemuSystemPowerdownRequest = nullptr;
+static QemuSystemResetRequestFunc qemuSystemResetRequest = nullptr;
 
 static QemuInputQueueBtnFunc qemuInputQueueBtn = nullptr;
 static QemuInputEventSyncFunc qemuInputEventSync = nullptr;
@@ -520,7 +536,9 @@ enum class RedBoxControlEventType : uint8_t {
     MOUSE_ABS = 1,
     MOUSE_BTN = 2,
     KEY_LINUX = 3,
-    SHUTDOWN_REQ = 4
+    SHUTDOWN_REQ = 4,
+    POWERDOWN_REQ = 5,
+    RESET_REQ = 6
 };
 
 struct RedBoxControlEvent {
@@ -590,6 +608,21 @@ static bool executeRedBoxControlEventOnQemuThread(const RedBoxControlEvent& ev) 
             redbox_rge_disarm_timer_on_mainloop();
             if (qemuSystemShutdownRequest != nullptr) {
                 qemuSystemShutdownRequest(ev.arg1);
+            }
+            return false;
+
+        case RedBoxControlEventType::POWERDOWN_REQ:
+            LOGI("v2.0.0 Executing ACPI graceful powerdown on main-loop thread under BQL");
+            if (qemuSystemPowerdownRequest != nullptr) {
+                qemuSystemPowerdownRequest();
+            }
+            return false;
+
+        case RedBoxControlEventType::RESET_REQ:
+            LOGI("v2.0.0 Executing live QEMU hard reset on main-loop thread under BQL (cause=%d)",
+                 ev.arg1);
+            if (qemuSystemResetRequest != nullptr) {
+                qemuSystemResetRequest(ev.arg1);
             }
             return false;
     }
@@ -1515,8 +1548,14 @@ static bool loadQemuEngine() {
     qemuBqlLockImpl = reinterpret_cast<QemuBqlLockImplFunc>(dlsym(qemuHandle, "bql_lock_impl"));
     qemuBqlUnlock = reinterpret_cast<QemuBqlUnlockFunc>(dlsym(qemuHandle, "bql_unlock"));
     qemuBqlLocked = reinterpret_cast<QemuBqlLockedFunc>(dlsym(qemuHandle, "bql_locked"));
-    LOGI("v1.5.0 Main-loop BQL-safe dispatch symbols: bh_new=%p bh_sched=%p aio_ctx=%p bql_lock=%p bql_unlock=%p",
-         qemuBhNewFull, qemuBhSchedule, qemuGetAioContext, qemuBqlLockImpl, qemuBqlUnlock);
+    qemuSystemPowerdownRequest = reinterpret_cast<QemuSystemPowerdownRequestFunc>(
+            dlsym(qemuHandle, "qemu_system_powerdown_request")
+    );
+    qemuSystemResetRequest = reinterpret_cast<QemuSystemResetRequestFunc>(
+            dlsym(qemuHandle, "qemu_system_reset_request")
+    );
+    LOGI("v2.0.0 Main-loop BQL-safe dispatch symbols: bh_new=%p bh_sched=%p aio_ctx=%p powerdown=%p reset=%p",
+         qemuBhNewFull, qemuBhSchedule, qemuGetAioContext, qemuSystemPowerdownRequest, qemuSystemResetRequest);
 
     return true;
 }
@@ -1717,7 +1756,10 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuMouseButton(
         return JNI_FALSE;
     }
 
-    if (button < 0 || button > 2) {
+    // QEMU InputButton enum:
+    // 0=LEFT, 1=MIDDLE, 2=RIGHT, 3=WHEEL_UP, 4=WHEEL_DOWN,
+    // 5=SIDE (Back), 6=EXTRA (Forward), 7=WHEEL_LEFT, 8=WHEEL_RIGHT
+    if (button < 0 || button > 8) {
         LOGE(
                 "Mouse button ignored: invalid button %d",
                 static_cast<int>(button)
@@ -1809,12 +1851,15 @@ static int androidKeyCodeToLinuxKeyCode(int keyCode) {
         case 113: return 29; // left ctrl
         case 114: return 97; // right ctrl
         case 115: return 58; // caps lock
+        case 116: return 70; // scroll lock
         case 117: return 125; // left meta / Windows key
         case 118: return 126; // right meta / Windows key
         case 120: return 99;  // SysRq / PrintScreen
+        case 121: return 119; // Pause / Break
         case 122: return 102; // home
         case 123: return 107; // end
         case 124: return 110; // insert
+        case 82: return 139;  // Context Menu key
         case 92: return 104; // page up
         case 93: return 109; // page down
         case 131: return 59; // F1
@@ -1829,6 +1874,26 @@ static int androidKeyCodeToLinuxKeyCode(int keyCode) {
         case 140: return 68; // F10
         case 141: return 87; // F11
         case 142: return 88; // F12
+        // Physical OTG / USB / Bluetooth full-size Numpad
+        case 143: return 69;  // Num Lock
+        case 144: return 82;  // Numpad 0
+        case 145: return 79;  // Numpad 1
+        case 146: return 80;  // Numpad 2
+        case 147: return 81;  // Numpad 3
+        case 148: return 75;  // Numpad 4
+        case 149: return 76;  // Numpad 5
+        case 150: return 77;  // Numpad 6
+        case 151: return 71;  // Numpad 7
+        case 152: return 72;  // Numpad 8
+        case 153: return 73;  // Numpad 9
+        case 154: return 98;  // Numpad Divide (/)
+        case 155: return 55;  // Numpad Multiply (*)
+        case 156: return 74;  // Numpad Subtract (-)
+        case 157: return 78;  // Numpad Add (+)
+        case 158: return 83;  // Numpad Dot (.)
+        case 159: return 121; // Numpad Comma (,)
+        case 160: return 96;  // Numpad Enter
+        case 161: return 117; // Numpad Equals (=)
         default: return -1;
     }
 }
@@ -2088,6 +2153,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     if (soundCard != "Intel HDA" &&
         soundCard != "VirtIO Sound" &&
+        soundCard != "Ensoniq ES1370" &&
+        soundCard != "USB Audio" &&
         soundCard != "AC97" &&
         soundCard != "Sound Blaster 16" &&
         soundCard != "None (Max Speed)") {
@@ -2109,17 +2176,20 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     if (displayAdapter != "Bochs Display" &&
         displayAdapter != "VirtIO VGA" &&
+        displayAdapter != "VirtIO GPU (PCI)" &&
         displayAdapter != "VMware SVGA-II" &&
         displayAdapter != "QXL VGA" &&
         displayAdapter != "Cirrus VGA") {
         displayAdapter = "Standard VGA";
     }
 
+    const bool isVirtioGpuAdapter =
+            (displayAdapter == "VirtIO VGA" || displayAdapter == "VirtIO GPU (PCI)");
     const bool threeDAcceleration =
-            threeDAccelerationJava == JNI_TRUE &&
-            displayAdapter == "VirtIO VGA";
+            threeDAccelerationJava == JNI_TRUE && isVirtioGpuAdapter;
 
     if (diskInterface != "IDE" &&
+        diskInterface != "NVMe" &&
         diskInterface != "VirtIO Block" &&
         diskInterface != "VirtIO SCSI") {
         diskInterface = "AHCI";
@@ -2127,6 +2197,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     const std::vector<std::string> allowedCpuModels = {
             "Default",
+            "qemu32",
+            "pentium3",
             "n270",
             "coreduo",
             "core2duo",
@@ -2163,6 +2235,11 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     if (diskInterface == "IDE" && machineType == "q35") {
         LOGI("IDE selected with Q35; falling back to machine=pc");
         machineType = "pc";
+    }
+    // NVMe requires a native PCIe bus (Q35) for SeaBIOS, EDK2 UEFI, and Windows stornvme.sys detection.
+    if (diskInterface == "NVMe" && machineType != "q35") {
+        LOGI("v2.0.0 NVMe SSD requires PCIe chipset: auto-upgrading machine=%s -> q35", machineType.c_str());
+        machineType = "q35";
     }
     if (machineType == "isapc" && diskInterface != "IDE") {
         LOGI("ISA PC requires IDE; switching disk interface to IDE");
@@ -2786,6 +2863,36 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         }
     }
 
+    /*
+     * v2.0.0 Optional Virtual Floppy Disk (A: drive via isa-fdc + floppy).
+     * fd-set 6 is reserved for the floppy disk image (.img/.ima/.flp).
+     */
+    int floppyFd = -1;
+    int qemuFloppyFd = -1;
+
+    if (!g_floppyUri.empty() && machineType != "isapc") {
+        floppyFd = openAndroidFd(env, thiz, g_floppyUri);
+        if (floppyFd >= 0) {
+            qemuFloppyFd = dup(floppyFd);
+            int flpFlags = (qemuFloppyFd >= 0) ? fcntl(qemuFloppyFd, F_GETFD) : -1;
+            if (qemuFloppyFd < 0 || flpFlags < 0 ||
+                fcntl(qemuFloppyFd, F_SETFD, flpFlags & ~FD_CLOEXEC) < 0) {
+                if (qemuFloppyFd >= 0) {
+                    close(qemuFloppyFd);
+                    qemuFloppyFd = -1;
+                }
+                closeAndroidFd(env, thiz, floppyFd);
+                floppyFd = -1;
+                LOGW("v2.0.0 Virtual floppy fd setup failed; continuing without floppy");
+            } else {
+                LOGI("v2.0.0 Virtual floppy drive ready: name=%s fd=%d",
+                     g_floppyName.c_str(), qemuFloppyFd);
+            }
+        } else {
+            LOGW("v2.0.0 Could not open floppy URI; continuing without floppy");
+        }
+    }
+
     std::vector<std::string> arguments;
 
     arguments.emplace_back("qemu-system-x86_64");
@@ -2803,7 +2910,9 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         const std::string uefiCodePath =
                 appFilesDirectory + "/edk2-x86_64-code.fd";
         const std::string uefiVarsPath =
-                appFilesDirectory + "/edk2-i386-vars.fd";
+                !g_uefiVarsPath.empty()
+                ? g_uefiVarsPath
+                : (appFilesDirectory + "/edk2-i386-vars.fd");
 
         arguments.emplace_back("-drive");
         arguments.emplace_back(
@@ -2815,7 +2924,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         );
 
         LOGI(
-                "Firmware mode: UEFI (EDK2), code=%s, vars=%s",
+                "Firmware mode: UEFI (EDK2), code=%s, persistent vars=%s",
                 uefiCodePath.c_str(),
                 uefiVarsPath.c_str()
         );
@@ -2831,10 +2940,10 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
      */
     const bool useVirglGraphics = threeDAcceleration;
 
-    // RGE (RedBox Graphics Engine) selection.
-    // Active if "-display rge" or "-display=rge" is in qemuParams.
-    // When active, QEMU runs with "-display none" while RGE DisplayChangeListener
-    // captures frames directly from QEMU console with zero SDL overhead.
+    // RGE v3.0 (RedBox Graphics Engine GPU) selection.
+    // Active if "-display rge" or "-display=rge" is in qemuParams AND VirGL 3D is not requested.
+    // Note: QEMU's virtio-vga-gl requires an OpenGL display backend (sdl,gl=es) and cannot boot
+    // under "-display none", so VirGL 3D sessions cleanly route to SDL OpenGL ES + libvirglrenderer.
     const std::vector<std::string> requestedDisplayArgs = parseQemuParams(qemuParams);
     bool useRgeDisplay = false;
     for (size_t i = 0; i < requestedDisplayArgs.size(); ++i) {
@@ -2845,6 +2954,16 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             useRgeDisplay = true;
             break;
         }
+    }
+    if (useRgeDisplay && useVirglGraphics) {
+        LOGI("v2.0.0 VirGL 3D requested with VirtIO GPU: routing to SDL OpenGL ES (libvirglrenderer)");
+        useRgeDisplay = false;
+    }
+
+    if (useVirglGraphics) {
+        // Ensure SDL2 + libepoxy + libvirglrenderer bind Android's native EGL/OpenGL ES driver (e.g. Adreno 710)
+        setenv("SDL_HINT_OPENGL_ES_DRIVER", "1", 1);
+        setenv("SDL_HINT_RENDER_DRIVER", "opengles2", 1);
     }
 
     redbox_rge_set_active(useRgeDisplay);
@@ -2857,8 +2976,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     );
 
     LOGI("Display backend selected: %s",
-         useRgeDisplay ? "RGE (Pure Native Direct Blit - SDL Bypassed)" :
-         (useVirglGraphics ? "SDL OpenGL ES" : "SDL software"));
+         useRgeDisplay ? "RGE v3.0 GPU (OpenGL ES 3.0 + Dirty-Rect + GLSL Shaders)" :
+         (useVirglGraphics ? "SDL OpenGL ES (VirGL 3D)" : "SDL software"));
 
     LOGI(
             "Stage 6 graphics: adapter=%s, 3D=%s, SDL GL=%s",
@@ -2870,27 +2989,71 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     arguments.emplace_back("-monitor");
     arguments.emplace_back("none");
 
+    // v2.0.0 QMP Unix control socket for Live Snapshots, Pause/Resume, ACPI Shutdown, Reset,
+    // Live ISO Hot-Swap, and interactive QEMU Monitor console.
+    if (!g_qmpSocketPath.empty()) {
+        unlink(g_qmpSocketPath.c_str());
+        arguments.emplace_back("-qmp");
+        arguments.emplace_back("unix:" + g_qmpSocketPath + ",server=on,wait=off");
+        LOGI("v2.0.0 QMP control socket enabled: %s", g_qmpSocketPath.c_str());
+    }
+
+    // v2.0.0 Sandbox / Ephemeral Safe-Mode Boot (-snapshot): discards all disk writes on exit
+    if (g_sandboxMode) {
+        arguments.emplace_back("-snapshot");
+        LOGI("v2.0.0 Sandbox Mode (-snapshot) enabled: real disk images will remain untouched");
+    }
+
     arguments.emplace_back("-nodefaults");
 
-    // v1.4.0: Disable HPET on pc/q35 when requested to eliminate costly HPET MMIO exits under TCG.
+    // v2.0.0: Configure exact below-4G RAM split:
+    // - 32-bit x86 guests (Windows XP x86, Windows 7 x86, Win98, ReactOS):
+    //   Cap guest RAM & below-4G window at 3072M (0xC0000000) so legacy 32-bit
+    //   pci.sys/vgasave.sys always have a full 1 GB PCI MMIO hole for VGA/SVGA BAR0
+    //   and zero >4G memory conflicts, while Windows 7 x86 keeps full 3.0 GB usable!
+    // - 64-bit x86_64 guests (Windows XP x64, Windows 7/10/11 x64, Linux x64):
+    //   q35 -> max-ram-below-4g=2816M (0xb0000000), pc -> max-ram-below-4g=3584M (0xe0000000).
+    const bool isLegacy32BitX86 = (g_guestArchitecture == "x86");
+    const int effectiveGuestRamMb = isLegacy32BitX86
+            ? std::min(safeGuestRamMb, 3072)
+            : safeGuestRamMb;
     std::string machineArg = machineType;
+    int below4gLimit = effectiveGuestRamMb;
+    if (machineType == "q35" && effectiveGuestRamMb > 2048) {
+        machineArg += ",max-ram-below-4g=2816M";
+        below4gLimit = 2816;
+    } else if (machineType == "pc" && effectiveGuestRamMb > 2048) {
+        if (isLegacy32BitX86) {
+            machineArg += ",max-ram-below-4g=3072M";
+            below4gLimit = 3072;
+        } else {
+            machineArg += ",max-ram-below-4g=3584M";
+            below4gLimit = 3584;
+        }
+    }
     if (g_disableHpet && (machineType == "pc" || machineType == "q35")) {
         machineArg += ",hpet=off";
     }
     arguments.emplace_back("-machine");
     arguments.emplace_back(machineArg);
-    LOGI("v1.4.0 Machine argument: %s", machineArg.c_str());
+    const int below4gMb = std::min(effectiveGuestRamMb, below4gLimit);
+    const int above4gMb = std::max(0, effectiveGuestRamMb - below4gMb);
+    LOGI("v2.0.0 Machine argument: %s (arch=%s, guest RAM=%d MB: below4G=%d MB, above4G=%d MB)",
+         machineArg.c_str(), g_guestArchitecture.c_str(), effectiveGuestRamMb, below4gMb, above4gMb);
 
     /*
-     * v1.4.2 Lean USB Input Optimization:
-     * - pc/q35 already provides a zero-overhead built-in PS/2 keyboard (i8042),
-     *   so we attach ONLY ONE USB pointer device (usb-tablet OR usb-mouse) instead
-     *   of three redundant USB HID devices — slashing USB polling/IRQ overhead by 66%.
-     * - Event-driven USB 3.0 (qemu-xhci) eliminates 1,000 Hz UHCI timer polling on
-     *   Windows 10/11 & Linux; UHCI preserves Windows 98 / XP / 7 compatibility.
+     * v1.4.2 / v2.0.0 Lean USB Input Optimization:
+     * - pc/q35 already provides a zero-overhead built-in PS/2 keyboard (i8042) & PS/2 mouse.
+     * - On 32-bit x86 PC guests (Windows XP x86 / Windows 7 x86), default XHCI is routed to
+     *   UHCI because legacy 32-bit Windows lacks built-in USB 3.0 XHCI drivers.
      */
+    const std::string effectiveUsbController =
+            (isLegacy32BitX86 && machineType == "pc" && g_usbController == "XHCI")
+            ? "UHCI"
+            : g_usbController;
+
     if (machineType != "isapc") {
-        if (g_usbController == "XHCI") {
+        if (effectiveUsbController == "XHCI") {
             arguments.emplace_back("-device");
             arguments.emplace_back("qemu-xhci,id=redbox_xhci");
             arguments.emplace_back("-device");
@@ -2908,7 +3071,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             } else {
                 arguments.emplace_back("usb-mouse");
             }
-            LOGI("v1.4.2 Lean Legacy USB (UHCI) enabled; pointer=%s (single HID device)", g_pointerMode.c_str());
+            LOGI("v2.0.0 Legacy USB 1.1 (UHCI) enabled (arch=%s); pointer=%s",
+                 g_guestArchitecture.c_str(), g_pointerMode.c_str());
         }
 
         // Fast paravirtualized entropy device speeds up Linux & modern OS boot.
@@ -2937,18 +3101,43 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
      * Lower guest resolutions (800x600 / 1280x720) cut software VGA drawing and
      * RGE NEON pixel traffic by 55-80% compared to 1080p!
      */
-    const int safeVramMb = (g_vramMb == 16 || g_vramMb == 32 || g_vramMb == 64) ? g_vramMb : 32;
+    const int rawVramMb = (g_vramMb == 16 || g_vramMb == 32 || g_vramMb == 64) ? g_vramMb : 32;
+    const int safeVramMb = (isLegacy32BitX86 &&
+            (displayAdapter == "Standard VGA" || displayAdapter == "VMware SVGA-II" || displayAdapter == "Cirrus VGA") &&
+            rawVramMb > 32)
+            ? 32
+            : rawVramMb;
     int customResW = 0, customResH = 0;
     const bool hasCustomRes = parseDisplayResolution(g_displayResolution, customResW, customResH);
     const std::string edidOpts = hasCustomRes
             ? (",edid=on,xres=" + std::to_string(customResW) + ",yres=" + std::to_string(customResH))
             : "";
+    // For 32-bit x86 guests (Windows XP x86 / Windows 7 x86), keep classic single-BAR Bochs VBE
+    // Standard VGA without extra EDID BAR2 so vgasave.sys initializes cleanly.
+    const std::string stdVgaEdidOpts = isLegacy32BitX86 ? "" : edidOpts;
 
     if (displayAdapter == "Bochs Display") {
         arguments.emplace_back("-device");
         arguments.emplace_back("bochs-display,vgamem=" + std::to_string(static_cast<long long>(safeVramMb) * 1024LL * 1024LL) + edidOpts);
     } else if (displayAdapter == "VirtIO VGA") {
-        std::string vgaDev = threeDAcceleration ? "virtio-vga-gl" : "virtio-vga";
+        std::string vgaDev = threeDAcceleration ? "virtio-vga-gl,max_outputs=1,edid=on" : "virtio-vga,max_outputs=1,edid=on";
+        if (hasCustomRes) {
+            vgaDev += ",xres=" + std::to_string(customResW) + ",yres=" + std::to_string(customResH);
+        }
+        arguments.emplace_back("-device");
+        arguments.emplace_back(vgaDev);
+    } else if (displayAdapter == "VirtIO GPU (PCI)") {
+        // Pure virtio-gpu-pci has no legacy VGA BIOS (causes black screen under SeaBIOS Legacy BIOS).
+        // Under UEFI (EDK2), VirtioGpuDxe renders POST natively; under Legacy BIOS, use virtio-vga
+        // which exposes the exact same VirtIO GPU PCIe interface plus VGA BIOS for boot/setup screens!
+        const bool isUefi = (firmwareMode == "UEFI (EDK2)");
+        std::string vgaDev;
+        if (isUefi) {
+            vgaDev = threeDAcceleration ? "virtio-gpu-gl-pci,max_outputs=1,edid=on" : "virtio-gpu-pci,max_outputs=1,edid=on";
+        } else {
+            vgaDev = threeDAcceleration ? "virtio-vga-gl,max_outputs=1,edid=on" : "virtio-vga,max_outputs=1,edid=on";
+            LOGI("v2.0.0 VirtIO GPU (PCI) on Legacy BIOS: using virtio-vga so SeaBIOS/Windows boot display stays visible");
+        }
         if (hasCustomRes) {
             vgaDev += ",xres=" + std::to_string(customResW) + ",yres=" + std::to_string(customResH);
         }
@@ -2965,17 +3154,17 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         arguments.emplace_back("cirrus");
     } else {
         arguments.emplace_back("-device");
-        arguments.emplace_back("VGA,vgamem_mb=" + std::to_string(safeVramMb) + edidOpts);
+        arguments.emplace_back("VGA,vgamem_mb=" + std::to_string(safeVramMb) + stdVgaEdidOpts);
     }
-    LOGI("v1.5.0 Display device: %s (vram=%dMB, res=%s)",
-         displayAdapter.c_str(), safeVramMb, g_displayResolution.c_str());
+    LOGI("v2.0.0 Display device: %s (arch=%s, 3D=%s, vram=%dMB, res=%s, stdVgaEdid=%s)",
+         displayAdapter.c_str(), g_guestArchitecture.c_str(), threeDAcceleration ? "VirGL-ES" : "2D",
+         safeVramMb, g_displayResolution.c_str(), stdVgaEdidOpts.empty() ? "off" : "on");
 
     arguments.emplace_back("-m");
-    arguments.emplace_back(
-            std::to_string(
-                    ramMb > 0 ? static_cast<int>(ramMb) : 512
-            )
-    );
+    arguments.emplace_back(std::to_string(effectiveGuestRamMb));
+    // Prevent mlock exhaustion on large 4-8 GB guest allocations on Android
+    arguments.emplace_back("-overcommit");
+    arguments.emplace_back("mem-lock=off");
 
     // v1.3.0: Explicit 1-socket multi-core topology ensures Windows guests
     // (which cap sockets to 1-2) utilize all 4, 6, and 8 virtual cores.
@@ -2989,20 +3178,51 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     LOGI("v1.3.0 SMP topology: %s", smpArgument.c_str());
 
-    if (cpuModel != "Default" || !enabledCpuFlags.empty()) {
+    // v2.0.0 Optional Hardware KVM probe (only activates on x86_64 host with /dev/kvm API v12;
+    // falls back safely to Turbo TCG on ARM64 Android or non-KVM kernels so VM never crashes).
+    bool kvmAvailableForX86 = false;
+    if (g_enableKvm) {
+        struct utsname u{};
+        const bool isX86Host = (uname(&u) == 0) &&
+                (std::string(u.machine) == "x86_64" || std::string(u.machine) == "amd64");
+        int kvmFd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+        if (kvmFd >= 0) {
+            int apiVer = ioctl(kvmFd, 0xAE00, 0); // KVM_GET_API_VERSION
+            close(kvmFd);
+            if (isX86Host && apiVer == 12) {
+                kvmAvailableForX86 = true;
+                LOGI("v2.0.0 Hardware KVM acceleration ENABLED (/dev/kvm API v12 on x86_64 host)");
+            } else {
+                LOGI("v2.0.0 KVM requested: /dev/kvm found (api=%d, host=%s), x86_64 KVM requires x86_64 host -> safely using Turbo TCG",
+                     apiVer, u.machine);
+            }
+        } else {
+            LOGI("v2.0.0 KVM requested: /dev/kvm not accessible (errno=%d) -> safely using Turbo TCG", errno);
+        }
+    }
+
+    if (cpuModel != "Default" || !enabledCpuFlags.empty() || kvmAvailableForX86 || isLegacy32BitX86) {
         std::string cpuArgument =
                 cpuModel != "Default"
                 ? cpuModel
-                : "qemu64";
+                : (isLegacy32BitX86 ? "coreduo" : "qemu64");
 
         for (const std::string& flag : enabledCpuFlags) {
             cpuArgument += ",+" + flag;
+        }
+        if (kvmAvailableForX86 && machineType != "isapc") {
+            cpuArgument += ",hv-relaxed,hv-vapic,hv-time,hv-spinlocks=0x1fff";
         }
 
         arguments.emplace_back("-cpu");
         arguments.emplace_back(cpuArgument);
 
         LOGI("CPU argument: %s", cpuArgument.c_str());
+    }
+
+    if (kvmAvailableForX86) {
+        arguments.emplace_back("-accel");
+        arguments.emplace_back("kvm");
     }
 
     std::string tcgArgument =
@@ -3013,7 +3233,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     arguments.emplace_back("-accel");
     arguments.emplace_back(tcgArgument);
-    LOGI("v1.3.0 TCG acceleration: %s", tcgArgument.c_str());
+    LOGI("v2.0.0 Accelerator: %s%s", kvmAvailableForX86 ? "kvm + fallback " : "", tcgArgument.c_str());
 
     /*
      * Network Part 2:
@@ -3063,34 +3283,64 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     }
 
     /*
-     * Audio v1.5.0:
-     * - "None (Max Speed)" omits audio hardware completely for max CPU throughput.
-     * - "Intel HDA" uses playback-only "hda-output" (eliminating wasted mic capture DMA!).
-     * - "VirtIO Sound" provides ultra-low-overhead paravirtualized audio for Linux & VirtIO Windows.
+     * Audio v2.0.0 Low-Latency Fix:
+     * - Explicitly bind SDL_AUDIODRIVER=android so RGE (-display none) NEVER falls
+     *   back to SDL's silent dummy audio driver.
+     * - Lock out.fixed-settings=on, out.frequency=48000, out.channels=2 to match
+     *   Android's native 48 kHz FastMixer rate (eliminates AudioFlinger resampling
+     *   and guest sample-rate reopen stalls).
+     * - Tune timer-period=15000 + out.buffer-length=24000 + out.buffer-count=3 (~72 ms
+     *   ring buffer) for low latency without crackling under TCG load.
+     * - Use ich9-intel-hda,msi=on on Q35 to eliminate PCI IRQ sharing stalls with NVMe/XHCI.
      */
     if (soundCard == "None (Max Speed)") {
         LOGI("v1.5.0 Audio disabled (None - Max Speed mode)");
     } else {
+        setenv("SDL_AUDIODRIVER", "android", 1);
+
         arguments.emplace_back("-audiodev");
-        arguments.emplace_back("sdl,id=redboxaudio,out.buffer-length=40000");
+        arguments.emplace_back(
+                "sdl,id=redboxaudio,timer-period=15000,out.mixing-engine=on,"
+                "out.fixed-settings=on,out.frequency=48000,out.channels=2,"
+                "out.buffer-length=24000,out.buffer-count=3"
+        );
 
         if (soundCard == "VirtIO Sound") {
             arguments.emplace_back("-device");
             arguments.emplace_back("virtio-sound-pci,audiodev=redboxaudio");
-            LOGI("v1.5.0 Paravirtualized VirtIO Sound enabled");
+            LOGI("v2.0.0 Paravirtualized VirtIO Sound enabled (48kHz low-latency)");
+        } else if (soundCard == "Ensoniq ES1370") {
+            arguments.emplace_back("-device");
+            arguments.emplace_back("ES1370,audiodev=redboxaudio");
+            LOGI("v2.0.0 Ensoniq AudioPCI ES1370 sound card enabled (48kHz low-latency)");
+        } else if (soundCard == "USB Audio") {
+            std::string usbAudioDev = "usb-audio,audiodev=redboxaudio";
+            if (effectiveUsbController == "XHCI" && machineType != "isapc") {
+                usbAudioDev += ",bus=redbox_xhci.0";
+            }
+            arguments.emplace_back("-device");
+            arguments.emplace_back(usbAudioDev);
+            LOGI("v2.0.0 USB Audio device enabled: %s", usbAudioDev.c_str());
         } else if (soundCard == "AC97") {
             arguments.emplace_back("-device");
             arguments.emplace_back("AC97,audiodev=redboxaudio");
+            LOGI("v2.0.0 AC97 sound card enabled (48kHz low-latency)");
         } else if (soundCard == "Sound Blaster 16") {
             arguments.emplace_back("-device");
             arguments.emplace_back("sb16,audiodev=redboxaudio");
+            LOGI("v2.0.0 Sound Blaster 16 enabled (48kHz low-latency)");
         } else {
             arguments.emplace_back("-device");
-            arguments.emplace_back("intel-hda");
+            if (machineType == "q35") {
+                arguments.emplace_back("ich9-intel-hda,msi=on");
+            } else {
+                arguments.emplace_back("intel-hda");
+            }
 
             arguments.emplace_back("-device");
             arguments.emplace_back("hda-output,audiodev=redboxaudio");
-            LOGI("v1.5.0 Intel HDA playback-only (hda-output) enabled");
+            LOGI("v2.0.0 Intel HDA playback-only enabled (controller=%s, 48kHz low-latency)",
+                 machineType == "q35" ? "ich9-intel-hda,msi=on" : "intel-hda");
         }
     }
 
@@ -3144,25 +3394,28 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         arguments.emplace_back(addUsbFdArgument);
     }
 
+    if (qemuFloppyFd >= 0) {
+        std::string addFloppyFdArgument =
+                "fd=" +
+                std::to_string(qemuFloppyFd) +
+                ",set=6,opaque=redboxfloppy";
+
+        arguments.emplace_back("-add-fd");
+        arguments.emplace_back(addFloppyFdArgument);
+    }
+
     /*
-     * Attach the validated Android VHD to an emulated AHCI controller.
-     *
-     * QEMU 11.1.1 now uses its SDL2 2D display backend. The SDL2 library
-     * is the same Android-patched Limbo/RedBox SDL2 runtime already used by
-     * the app, so the guest framebuffer can flow into the existing
-     * ExSDLSurface path without changing MainActivity or VMDisplay.
+     * Attach the validated Android disk to AHCI, IDE, NVMe, VirtIO Block, or VirtIO SCSI.
+     * Keep an AHCI controller attached on non-IDE modern machines so the hot-swappable
+     * virtual CD-ROM (id=redbox_cd0) is always available for QMP live ISO changes.
      */
-    // AHCI needs an emulated ICH9 SATA controller.
-    // VirtIO uses virtio-blk-pci for the main disk. If an ISO is mounted
-    // while VirtIO Block is selected, keep a small AHCI controller only for the
-    // virtual CD-ROM so Windows installers/driver ISOs continue to work.
     const bool isVirtioStorage =
             (diskInterface == "VirtIO Block" || diskInterface == "VirtIO SCSI");
+    const bool isNvmeStorage = (diskInterface == "NVMe");
 
     const bool needsAhciController =
-            diskInterface == "AHCI" ||
-            (isVirtioStorage &&
-             (qemuIsoFd >= 0 || qemuDriverIsoFd >= 0 || qemuSharedDiskFd >= 0 || sharedFolderEnabled));
+            machineType != "isapc" &&
+            (diskInterface != "IDE");
 
     if (needsAhciController) {
         arguments.emplace_back("-device");
@@ -3189,13 +3442,18 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
             isoBootIndex
     );
 
-    // v1.5.0 Disk Cache Mode + QCOW2 8 MB L2 metadata cache
+    // v2.0.0 Disk Cache Mode + QCOW2 L2 metadata cache (16 MB covers up to 128 GB virtual disk!)
+    // For NVMe over Android SAF/FUSE fdset, explicitly disable punch-hole discard (discard=ignore)
+    // and omit detect-zeroes so Windows Setup Format / DSM Deallocate never fail with EOPNOTSUPP!
     const bool turboDiskCache = (g_diskCacheMode == "Turbo (No-Flush)");
-    const std::string baseCacheOpts = turboDiskCache
-            ? ",cache=unsafe,aio=threads,detect-zeroes=on"
-            : ",cache=writeback,aio=threads";
+    const std::string baseCacheOpts = isNvmeStorage
+            ? (turboDiskCache ? ",cache=unsafe,aio=threads,discard=ignore" : ",cache=writeback,aio=threads,discard=ignore")
+            : (turboDiskCache ? ",cache=unsafe,aio=threads,detect-zeroes=on" : ",cache=writeback,aio=threads");
     const std::string qcow2CacheOpts =
-            (diskFormat == "qcow2") ? ",l2-cache-size=8388608,cache-clean-interval=900" : "";
+            (diskFormat == "qcow2")
+            ? (safeGuestRamMb >= 2048 ? ",l2-cache-size=16777216,cache-clean-interval=900"
+                                      : ",l2-cache-size=8388608,cache-clean-interval=900")
+            : "";
 
     if (qemuRwFd >= 0) {
         if (diskInterface == "IDE") {
@@ -3235,6 +3493,23 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
                 arguments.emplace_back("-device");
                 arguments.emplace_back("scsi-hd,drive=redboxdisk,bus=redbox_scsi.0,bootindex=" + std::to_string(diskBootIndex));
                 LOGI("v1.5.0 VirtIO SCSI fast I/O path: %s (cache=%s)", scsiCtrl.c_str(), turboDiskCache ? "unsafe" : "writeback");
+            } else if (isNvmeStorage) {
+                // Attach NVMe behind a real PCIe Root Port on Q35 with compact MSI-X queues (5 vectors = 1 admin + 4 I/O),
+                // 512 KB MDTS (mdts=7), and explicit 512e sector geometry on nvme-ns so Windows 10/11 Setup (stornvme.sys),
+                // EDK2 UEFI (NvmExpressDxe), SeaBIOS, and Linux all install and boot reliably!
+                arguments.emplace_back("-device");
+                arguments.emplace_back("pcie-root-port,id=redbox_nvme_rp,bus=pcie.0,chassis=1,slot=1");
+                arguments.emplace_back("-device");
+                arguments.emplace_back(
+                        "nvme,id=redbox_nvme0,bus=redbox_nvme_rp,serial=REDBOXNVME01,max_ioqpairs=4,msix_qsize=5,mdts=7"
+                );
+                arguments.emplace_back("-device");
+                arguments.emplace_back(
+                        "nvme-ns,drive=redboxdisk,bus=redbox_nvme0,nsid=1,logical_block_size=512,physical_block_size=4096,bootindex=" +
+                        std::to_string(diskBootIndex)
+                );
+                LOGI("v2.0.0 Native PCIe NVMe SSD attached via pcie-root-port on Q35 (max_ioqpairs=4, msix_qsize=5, mdts=7, 512e, bootindex=%d, cache=%s)",
+                     diskBootIndex, turboDiskCache ? "unsafe" : "writeback");
             } else {
                 arguments.emplace_back("-device");
                 arguments.emplace_back(
@@ -3243,6 +3518,17 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
                 LOGI("v1.5.0 AHCI fast I/O path: SATA port 0 / unit 0 (cache=%s)", turboDiskCache ? "unsafe" : "writeback");
             }
         }
+    }
+
+    // v2.0.0 Virtual Floppy Drive A: (isa-fdc + floppy) for DOS / Win9x / retro boot floppies
+    if (qemuFloppyFd >= 0 && machineType != "isapc") {
+        arguments.emplace_back("-device");
+        arguments.emplace_back("isa-fdc,id=redbox_fdc");
+        arguments.emplace_back("-drive");
+        arguments.emplace_back("file=/dev/fdset/6,if=none,id=redboxfloppy,format=raw");
+        arguments.emplace_back("-device");
+        arguments.emplace_back("floppy,unit=0,bus=redbox_fdc.0,drive=redboxfloppy,id=redbox_floppy0");
+        LOGI("v2.0.0 Virtual Floppy Drive A: attached (id=redbox_floppy0)");
     }
 
     // v1.5.0 Virtual USB Flash Drive attachment (fd-set 5)
@@ -3256,7 +3542,7 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
         );
         arguments.emplace_back("-device");
         std::string usbStorageDev = "usb-storage,drive=redboxusb,removable=on";
-        if (g_usbController == "XHCI") {
+        if (effectiveUsbController == "XHCI") {
             usbStorageDev += ",bus=redbox_xhci.0";
         }
         arguments.emplace_back(usbStorageDev);
@@ -3302,54 +3588,55 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
      * A manually selected Shared Hard Drive takes priority if both are set.
      */
     if (sharedFolderEnabled && qemuSharedDiskFd < 0) {
-        std::string sharedFolderDriveArgument =
-                "file=fat:rw:" + sharedFolderPath +
-                ",if=none,id=redboxfolder,format=raw";
-
-        arguments.emplace_back("-drive");
-        arguments.emplace_back(sharedFolderDriveArgument);
-        arguments.emplace_back("-device");
-
-        if (diskInterface == "IDE") {
-            arguments.emplace_back(
-                    "ide-hd,drive=redboxfolder,bus=ide.0,unit=1"
-            );
+        if (g_sharedFolderMode == "VirtIO-9P" && machineType != "isapc") {
+            arguments.emplace_back("-fsdev");
+            arguments.emplace_back("local,id=redbox_fsdev0,path=" + sharedFolderPath + ",security_model=none");
+            arguments.emplace_back("-device");
+            arguments.emplace_back("virtio-9p-pci,fsdev=redbox_fsdev0,mount_tag=redbox_share");
+            LOGI("v2.0.0 VirtIO-9P live shared folder attached (mount_tag=redbox_share): %s",
+                 sharedFolderPath.c_str());
         } else {
-            arguments.emplace_back(
-                    "ide-hd,drive=redboxfolder,bus=ahci.2"
+            std::string sharedFolderDriveArgument =
+                    "file=fat:rw:" + sharedFolderPath +
+                    ",if=none,id=redboxfolder,format=raw";
+
+            arguments.emplace_back("-drive");
+            arguments.emplace_back(sharedFolderDriveArgument);
+            arguments.emplace_back("-device");
+
+            if (diskInterface == "IDE") {
+                arguments.emplace_back(
+                        "ide-hd,drive=redboxfolder,bus=ide.0,unit=1"
+                );
+            } else {
+                arguments.emplace_back(
+                        "ide-hd,drive=redboxfolder,bus=ahci.2"
+                );
+            }
+
+            LOGI(
+                    "QEMU VVFAT shared folder attached: %s",
+                    sharedFolderPath.c_str()
             );
         }
-
-        LOGI(
-                "QEMU VVFAT shared folder attached: %s",
-                sharedFolderPath.c_str()
-        );
     }
 
     /*
-     * If an ISO was selected, expose it as a read-only ATAPI CD-ROM on
-     * AHCI port 1. Keep the Windows VHD first in boot order so adding the
-     * VirtIO driver ISO cannot accidentally replace the normal boot disk.
+     * Primary virtual CD-ROM (id=redbox_cd0). Always attach the tray on pc/q35
+     * even if no ISO was selected at boot so v2.0.0 QMP Live ISO Hot-Swap works anytime.
      */
     if (qemuIsoFd >= 0) {
         if (diskInterface == "IDE") {
-            /*
-             * v0.2.2 IDE installer compatibility:
-             * Keep the installer ISO as an explicit backend/frontend pair so
-             * SeaBIOS receives a real bootindex for the ATAPI device.  The
-             * previous if=ide,index=2 shortcut did not carry bootindex and
-             * could spend a very long time probing/booting Windows media.
-             */
             arguments.emplace_back("-drive");
             arguments.emplace_back(
                     "file=/dev/fdset/2,if=none,id=redboxiso,media=cdrom,format=raw,readonly=on"
             );
             arguments.emplace_back("-device");
             arguments.emplace_back(
-                    "ide-cd,drive=redboxiso,bus=ide.1,unit=0,bootindex=" + std::to_string(isoBootIndex)
+                    "ide-cd,id=redbox_cd0,drive=redboxiso,bus=ide.1,unit=0,bootindex=" + std::to_string(isoBootIndex)
             );
             LOGI(
-                    "v0.2.2 IDE installer CD path: secondary IDE master, bootindex=%d",
+                    "v2.0.0 IDE installer CD path (id=redbox_cd0): secondary IDE master, bootindex=%d",
                     isoBootIndex
             );
         } else {
@@ -3358,16 +3645,22 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
                     "file=/dev/fdset/2,if=none,id=redboxiso,media=cdrom,format=raw,readonly=on"
             );
             arguments.emplace_back("-device");
-            // AHCI is also used for optical media when the main disk is VirtIO.
             arguments.emplace_back(
-                    "ide-cd,drive=redboxiso,bus=ahci.1,unit=0,bootindex=" + std::to_string(isoBootIndex)
+                    "ide-cd,id=redbox_cd0,drive=redboxiso,bus=ahci.1,unit=0,bootindex=" + std::to_string(isoBootIndex)
             );
         }
+    } else if (machineType != "isapc") {
+        arguments.emplace_back("-device");
+        if (diskInterface == "IDE") {
+            arguments.emplace_back("ide-cd,id=redbox_cd0,bus=ide.1,unit=0");
+        } else {
+            arguments.emplace_back("ide-cd,id=redbox_cd0,bus=ahci.1,unit=0");
+        }
+        LOGI("v2.0.0 Empty hot-swappable CD-ROM drive ready (id=redbox_cd0)");
     }
 
     /*
-     * CD-ROM 2 is intended for virtio-win.iso or another driver/tools ISO.
-     * Primary Windows installer remains bootindex=2; this disc is bootindex=3.
+     * CD-ROM 2 (id=redbox_cd1) for virtio-win.iso or driver/tools ISO.
      */
     if (qemuDriverIsoFd >= 0) {
         arguments.emplace_back("-drive");
@@ -3379,11 +3672,11 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
         if (diskInterface == "IDE") {
             arguments.emplace_back(
-                    "ide-cd,drive=redboxdriveriso,bus=ide.1,unit=1,bootindex=3"
+                    "ide-cd,id=redbox_cd1,drive=redboxdriveriso,bus=ide.1,unit=1,bootindex=3"
             );
         } else {
             arguments.emplace_back(
-                    "ide-cd,drive=redboxdriveriso,bus=ahci.3,bootindex=3"
+                    "ide-cd,id=redbox_cd1,drive=redboxdriveriso,bus=ahci.3,bootindex=3"
             );
         }
     }
@@ -3497,6 +3790,8 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
     RedBoxStdioCapture stdioCapture;
 
     if (!startQemuStdioCapture(stdioCapture)) {
+        if (qemuFloppyFd >= 0) close(qemuFloppyFd);
+        if (floppyFd >= 0) closeAndroidFd(env, thiz, floppyFd);
         if (qemuUsbDriveFd >= 0) close(qemuUsbDriveFd);
         if (usbDriveFd >= 0) closeAndroidFd(env, thiz, usbDriveFd);
         if (qemuSharedDiskFd >= 0) close(qemuSharedDiskFd);
@@ -3544,10 +3839,22 @@ Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuStart(
 
     stopQemuStdioCapture(stdioCapture);
 
+    if (!g_qmpSocketPath.empty()) {
+        unlink(g_qmpSocketPath.c_str());
+    }
+
     LOGI(
             "redbox_qemu_run() returned status %d",
             status
     );
+
+    if (qemuFloppyFd >= 0) {
+        close(qemuFloppyFd);
+    }
+
+    if (floppyFd >= 0) {
+        closeAndroidFd(env, thiz, floppyFd);
+    }
 
     if (qemuUsbDriveFd >= 0) {
         close(qemuUsbDriveFd);
@@ -3897,4 +4204,121 @@ Java_com_rimvydop_redboxpcemulator_QemuService_nativeConfigureV15Hardware(
             usbDriveUriJava,
             usbDriveNameJava
     );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureV20Engine(
+        JNIEnv* env,
+        jobject thiz,
+        jstring qmpSocketPathJava,
+        jboolean sandboxModeJava,
+        jstring floppyUriJava,
+        jstring floppyNameJava,
+        jstring sharedFolderModeJava,
+        jboolean enableKvmJava,
+        jstring uefiVarsPathJava,
+        jstring architectureJava
+) {
+    (void) thiz;
+    g_qmpSocketPath = jstringToString(env, qmpSocketPathJava);
+    g_sandboxMode = (sandboxModeJava == JNI_TRUE);
+    g_floppyUri = jstringToString(env, floppyUriJava);
+    g_floppyName = jstringToString(env, floppyNameJava);
+    std::string sfMode = jstringToString(env, sharedFolderModeJava);
+    g_sharedFolderMode = (sfMode == "VirtIO-9P") ? "VirtIO-9P" : "VVFAT";
+    g_enableKvm = (enableKvmJava == JNI_TRUE);
+    g_uefiVarsPath = jstringToString(env, uefiVarsPathJava);
+    std::string arch = jstringToString(env, architectureJava);
+    g_guestArchitecture = (arch == "x86") ? "x86" : "x86_64";
+
+    LOGI(
+            "v2.0.0 Core Engine config applied: arch=%s, qmp='%s', sandbox=%s, floppy='%s', sharedMode=%s, kvm=%s, uefiVars='%s'",
+            g_guestArchitecture.c_str(),
+            g_qmpSocketPath.c_str(),
+            g_sandboxMode ? "true" : "false",
+            g_floppyName.c_str(),
+            g_sharedFolderMode.c_str(),
+            g_enableKvm ? "true" : "false",
+            g_uefiVarsPath.c_str()
+    );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeConfigureV20Engine(
+        JNIEnv* env,
+        jobject thiz,
+        jstring qmpSocketPathJava,
+        jboolean sandboxModeJava,
+        jstring floppyUriJava,
+        jstring floppyNameJava,
+        jstring sharedFolderModeJava,
+        jboolean enableKvmJava,
+        jstring uefiVarsPathJava,
+        jstring architectureJava
+) {
+    Java_com_rimvydop_redboxpcemulator_MainActivity_nativeConfigureV20Engine(
+            env,
+            thiz,
+            qmpSocketPathJava,
+            sandboxModeJava,
+            floppyUriJava,
+            floppyNameJava,
+            sharedFolderModeJava,
+            enableKvmJava,
+            uefiVarsPathJava,
+            architectureJava
+    );
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuPowerdown(
+        JNIEnv* env,
+        jobject thiz
+) {
+    (void) env;
+    (void) thiz;
+    if (!qemuRunning.load(std::memory_order_acquire) || !loadQemuEngine()) {
+        return JNI_FALSE;
+    }
+    if (qemuSystemPowerdownRequest == nullptr) {
+        return JNI_FALSE;
+    }
+    RedBoxControlEvent ev{};
+    ev.type = RedBoxControlEventType::POWERDOWN_REQ;
+    return enqueueRedBoxControlEvent(ev) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeQemuPowerdown(
+        JNIEnv* env,
+        jobject thiz
+) {
+    return Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuPowerdown(env, thiz);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuReset(
+        JNIEnv* env,
+        jobject thiz
+) {
+    (void) env;
+    (void) thiz;
+    if (!qemuRunning.load(std::memory_order_acquire) || !loadQemuEngine()) {
+        return JNI_FALSE;
+    }
+    if (qemuSystemResetRequest == nullptr) {
+        return JNI_FALSE;
+    }
+    RedBoxControlEvent ev{};
+    ev.type = RedBoxControlEventType::RESET_REQ;
+    ev.arg1 = REDBOX_SHUTDOWN_CAUSE_HOST_UI;
+    return enqueueRedBoxControlEvent(ev) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rimvydop_redboxpcemulator_QemuService_nativeQemuReset(
+        JNIEnv* env,
+        jobject thiz
+) {
+    return Java_com_rimvydop_redboxpcemulator_MainActivity_nativeQemuReset(env, thiz);
 }

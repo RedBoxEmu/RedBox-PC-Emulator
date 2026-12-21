@@ -13,11 +13,12 @@ class RedBoxV130UnitTest {
     @Test
     fun themePack1_lightAndDarkPalettes_haveProperContrastAndLuminance() {
         val packs = RedBoxThemePack.entries
-        assertEquals(5, packs.size)
+        assertTrue(packs.size >= 6)
         assertTrue(packs.contains(RedBoxThemePack.WINTER))
         assertTrue(packs.contains(RedBoxThemePack.HALLOWEEN))
         assertTrue(packs.contains(RedBoxThemePack.AUTUMN))
         assertTrue(packs.contains(RedBoxThemePack.SUMMER))
+        assertTrue(packs.contains(RedBoxThemePack.LIQUID_GLASS))
 
         packs.forEach { pack ->
             assertEquals(pack, RedBoxThemePack.fromId(pack.id))
@@ -67,9 +68,10 @@ class RedBoxV130UnitTest {
     @Test
     fun toolbarConfig_supportsReorderingTogglingAndRoundTrip() {
         val defaults = VmToolbarConfigStore.defaultEntries()
-        assertTrue(defaults.any { it.action == VmToolbarAction.CDROM && it.enabled })
         assertTrue(defaults.any { it.action == VmToolbarAction.LOGS && it.enabled })
-        assertTrue(defaults.any { it.action == VmToolbarAction.SCREENSHOT && it.enabled })
+        assertTrue(defaults.any { it.action == VmToolbarAction.SETTINGS && it.enabled })
+        assertTrue(defaults.any { it.action == VmToolbarAction.CDROM })
+        assertTrue(defaults.any { it.action == VmToolbarAction.SCREENSHOT })
 
         val moved = VmToolbarConfigStore.moveUp(defaults, 2)
         assertEquals(defaults[2].action, moved[1].action)

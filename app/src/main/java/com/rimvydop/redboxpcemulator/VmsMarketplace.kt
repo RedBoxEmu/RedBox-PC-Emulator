@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rimvydop.redboxpcemulator.advertising.AdMobManager
+import com.rimvydop.redboxpcemulator.advertising.RewardedAdManager
+import com.rimvydop.redboxpcemulator.download.DownloadState
+import com.rimvydop.redboxpcemulator.download.RedBoxDownloadManager
+import com.rimvydop.redboxpcemulator.download.RedBoxDownloadManagerDialog
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceAdCoordinator
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceDownloadAdDialog
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceOptionalRewardSupportCard
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceSponsoredBannerSlot
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceSponsoredNativeSlot
+import com.rimvydop.redboxpcemulator.marketplace.shouldShowNativeAdsInCategoryList
 import com.rimvydop.redboxpcemulator.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -65,11 +77,312 @@ enum class MarketplaceCategory(
     val shortTitle: String
 ) {
     ALL("all", "For you", "All"),
+    PRECONFIGURED_VMS("preconfigured_vms", "Preconfigured VMs", "Prebuilt"),
     FREE_OS("free_os", "Free OS", "OS"),
     DRIVERS("drivers", "Drivers", "Drivers"),
     RETRO_GAMES("retro_games", "Retro Games", "Games"),
     OLD_FIREFOX("old_firefox", "Old Firefox", "Firefox"),
     APPS("apps", "Additional Apps", "Apps")
+}
+
+data class PreconfiguredVmProfile(
+    val id: String,
+    val name: String,
+    val badge: String,
+    val summary: String,
+    val specsLine: String,
+    val accentHex: Long,
+    val template: VMModel
+)
+
+object RedBoxPreconfiguredVmCatalog {
+    val profiles: List<PreconfiguredVmProfile> = listOf(
+        PreconfiguredVmProfile(
+            id = "prebuilt_win11_pro",
+            name = "Windows 11 Pro (NVMe + Q35)",
+            badge = "MODERN PC",
+            summary = "Pre-tuned x86_64 Windows 11 profile with full 4 GB RAM, UEFI (EDK2), Q35 PCIe, native NVMe SSD & VirtIO VGA.",
+            specsLine = "4096 MB · 4C Haswell · Q35 · NVMe · UEFI · VirtIO VGA",
+            accentHex = 0xFF0A84FF,
+            template = VMModel(
+                name = "Windows 11 Pro",
+                architecture = "x86_64",
+                ram = "4096 MB",
+                cpuCores = "4 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Performance",
+                cpuModel = "Haswell",
+                tcgCache = "512 MB",
+                multiThreadedTcg = true,
+                machineType = "q35",
+                diskInterface = "NVMe",
+                displayAdapter = "VirtIO VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "Intel E1000E",
+                soundCard = "Intel HDA",
+                firmwareMode = "UEFI (EDK2)",
+                usbController = "XHCI",
+                pointerMode = "Tablet",
+                displayResolution = "1280x720",
+                vramMb = 64,
+                diskCacheMode = "Turbo (No-Flush)",
+                notes = "Preconfigured VM Market profile: Attach your Windows 11 ISO or QCOW2/IMG disk in Edit VM -> Storage. Mount VirtIO-Win ISO for GPU drivers."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_win10_perf",
+            name = "Windows 10 Performance Edition",
+            badge = "POPULAR",
+            summary = "Balanced Windows 10 x64 workstation with full 4096 MB RAM, Q35 NVMe SSD, RGE v3.0 GPU & Turbo Disk I/O.",
+            specsLine = "4096 MB · 4C Haswell · Q35 · NVMe · Standard VGA",
+            accentHex = 0xFF00B4D8,
+            template = VMModel(
+                name = "Windows 10 Pro",
+                architecture = "x86_64",
+                ram = "4096 MB",
+                cpuCores = "4 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Performance",
+                cpuModel = "Haswell",
+                tcgCache = "512 MB",
+                multiThreadedTcg = true,
+                machineType = "q35",
+                diskInterface = "NVMe",
+                displayAdapter = "Standard VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "Intel E1000E",
+                soundCard = "Intel HDA",
+                firmwareMode = "Legacy BIOS",
+                usbController = "XHCI",
+                pointerMode = "Tablet",
+                displayResolution = "1280x720",
+                vramMb = 32,
+                diskCacheMode = "Turbo (No-Flush)",
+                notes = "Preconfigured VM Market profile: Ready for Windows 10 ISO or imported QCOW2/IMG/VHD disk."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_win7_ult",
+            name = "Windows 7 Ultimate SP1",
+            badge = "FAST",
+            summary = "Snappy Windows 7 x64 setup with AHCI SATA, UHCI plug-and-play touch/mouse, SandyBridge 4-core & Intel HDA.",
+            specsLine = "2048 MB · 4C SandyBridge · PC · AHCI · UHCI",
+            accentHex = 0xFF38BDF8,
+            template = VMModel(
+                name = "Windows 7 Ultimate",
+                architecture = "x86_64",
+                ram = "2048 MB",
+                cpuCores = "4 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Balanced",
+                cpuModel = "SandyBridge",
+                tcgCache = "256 MB",
+                multiThreadedTcg = true,
+                machineType = "pc",
+                diskInterface = "AHCI",
+                displayAdapter = "Standard VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "Intel E1000",
+                soundCard = "Intel HDA",
+                usbController = "UHCI",
+                pointerMode = "Tablet",
+                displayResolution = "1280x720",
+                vramMb = 32,
+                diskCacheMode = "Turbo (No-Flush)",
+                notes = "Preconfigured VM Market profile: UHCI keeps touch/mouse working out of the box on Windows 7 SP1."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_winxp_retro",
+            name = "Windows XP SP3 Retro Gaming",
+            badge = "RETRO",
+            summary = "Blazing-fast XP SP3 x86 setup with IDE disk (zero F6 driver errors), Standard VGA, Core Duo 32-bit, AC97 audio & UHCI mouse.",
+            specsLine = "1024 MB · 2C Core Duo · PC · IDE · Standard VGA · AC97",
+            accentHex = 0xFF22C55E,
+            template = VMModel(
+                name = "Windows XP SP3",
+                architecture = "x86",
+                ram = "1024 MB",
+                cpuCores = "2 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Compatibility",
+                cpuModel = "coreduo",
+                tcgCache = "256 MB",
+                multiThreadedTcg = true,
+                machineType = "pc",
+                diskInterface = "IDE",
+                displayAdapter = "Standard VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "Realtek RTL8139",
+                soundCard = "AC97",
+                usbController = "UHCI",
+                pointerMode = "Tablet",
+                displayResolution = "1024x768",
+                vramMb = 32,
+                notes = "Preconfigured VM Market profile: Ideal for Windows XP SP3 x86 software and classic 2000s PC games."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_win98_vintage",
+            name = "Windows 98 SE Vintage Rig",
+            badge = "VINTAGE",
+            summary = "Authentic 90s PC config: 256 MB RAM, single-core Atom N270, IDE, Cirrus VGA & Sound Blaster 16.",
+            specsLine = "256 MB · 1C Atom N270 · PC · IDE · Cirrus · SB16",
+            accentHex = 0xFFF59E0B,
+            template = VMModel(
+                name = "Windows 98 SE",
+                architecture = "x86",
+                ram = "256 MB",
+                cpuCores = "1 core",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Compatibility",
+                cpuModel = "n270",
+                tcgCache = "128 MB",
+                multiThreadedTcg = false,
+                machineType = "pc",
+                diskInterface = "IDE",
+                displayAdapter = "Cirrus VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "NE2000 (PCI)",
+                soundCard = "Sound Blaster 16",
+                usbController = "UHCI",
+                pointerMode = "Mouse",
+                disableHpet = true,
+                displayResolution = "800x600",
+                vramMb = 16,
+                notes = "Preconfigured VM Market profile: Pair with RGE CRT Scanlines shader for authentic retro feel."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_ubuntu_workstation",
+            name = "Ubuntu / Xubuntu 24.04 Studio",
+            badge = "LINUX",
+            summary = "Modern Linux desktop tuned with Skylake 4C, Q35 NVMe, VirtIO GPU (PCI), VirtIO Sound, VirtIO-9P & HPET Off.",
+            specsLine = "4096 MB · 4C Skylake · Q35 · NVMe · VirtIO GPU · 9P",
+            accentHex = 0xFFE95420,
+            template = VMModel(
+                name = "Ubuntu Linux Workstation",
+                architecture = "x86_64",
+                ram = "4096 MB",
+                cpuCores = "4 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Performance",
+                cpuModel = "Skylake-Client",
+                tcgCache = "512 MB",
+                multiThreadedTcg = true,
+                machineType = "q35",
+                diskInterface = "NVMe",
+                displayAdapter = "VirtIO GPU (PCI)",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "VirtIO Network",
+                soundCard = "VirtIO Sound",
+                usbController = "XHCI",
+                pointerMode = "Tablet",
+                disableHpet = true,
+                virtioBalloon = true,
+                displayResolution = "1280x720",
+                vramMb = 64,
+                diskCacheMode = "Turbo (No-Flush)",
+                sharedFolderMode = "VirtIO-9P",
+                notes = "Preconfigured VM Market profile: Full VirtIO paravirtualized stack + VirtIO-9P live host folder sharing."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_alpine_dev",
+            name = "Alpine Linux Dev & SSH Server",
+            badge = "DEVOPS",
+            summary = "Lightweight headless/desktop Linux VM with VirtIO Block, zero audio overhead & SSH port forward (tcp:2222-22).",
+            specsLine = "1024 MB · 4C Skylake · Q35 · VirtIO Blk · SSH :2222",
+            accentHex = 0xFF0D9488,
+            template = VMModel(
+                name = "Alpine Dev Server",
+                architecture = "x86_64",
+                ram = "1024 MB",
+                cpuCores = "4 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Performance",
+                cpuModel = "Skylake-Client",
+                tcgCache = "256 MB",
+                multiThreadedTcg = true,
+                machineType = "q35",
+                diskInterface = "VirtIO Block",
+                displayAdapter = "VirtIO VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "VirtIO Network",
+                soundCard = "None (Max Speed)",
+                usbController = "XHCI",
+                pointerMode = "Tablet",
+                disableHpet = true,
+                virtioBalloon = true,
+                portForwards = "tcp:2222-22,tcp:8080-80",
+                diskCacheMode = "Turbo (No-Flush)",
+                sharedFolderMode = "VirtIO-9P",
+                notes = "Preconfigured VM Market profile: Connect over SSH via localhost:2222 once sshd is enabled."
+            )
+        ),
+        PreconfiguredVmProfile(
+            id = "prebuilt_reactos_dos",
+            name = "ReactOS / Open-Source NT PC",
+            badge = "OPEN SOURCE",
+            summary = "Tested ReactOS 0.4.15 configuration with PC (i440FX), IDE storage, Standard VGA, AC97 sound & RTL8139.",
+            specsLine = "1024 MB · 2C Core 2 Duo · PC · IDE · AC97 · RTL8139",
+            accentHex = 0xFF8B5CF6,
+            template = VMModel(
+                name = "ReactOS PC",
+                architecture = "x86",
+                ram = "1024 MB",
+                cpuCores = "2 cores",
+                diskImage = "",
+                diskImageName = "",
+                isoImage = "",
+                isoImageName = "",
+                performancePreset = "Compatibility",
+                cpuModel = "core2duo",
+                tcgCache = "256 MB",
+                multiThreadedTcg = true,
+                machineType = "pc",
+                diskInterface = "IDE",
+                displayAdapter = "Standard VGA",
+                graphicsEngine = "RGE",
+                networkEnabled = true,
+                networkAdapter = "Realtek RTL8139",
+                soundCard = "AC97",
+                usbController = "UHCI",
+                pointerMode = "Tablet",
+                displayResolution = "1024x768",
+                vramMb = 32,
+                notes = "Preconfigured VM Market profile: Download ReactOS LiveCD from Market -> Free OS and mount in 1 tap."
+            )
+        )
+    )
 }
 
 data class MarketplaceReview(
@@ -821,7 +1134,7 @@ object RedBoxMarketplaceCatalog {
     }
 }
 
-private object MarketplaceStorePrefs {
+internal object MarketplaceStorePrefs {
     private const val PREFS_NAME = "redbox_marketplace_v1"
 
     fun getExtraDownloads(context: Context, itemId: String): Int {
@@ -902,8 +1215,10 @@ fun RedBoxVmsMarketplaceScreen(
     modifier: Modifier = Modifier,
     profileName: String = "RedBox User",
     savedVMs: List<VMModel> = emptyList(),
+    isVmRunning: Boolean = false,
     onMountIsoOnVm: (Int, String, String, Boolean) -> Unit = { _, _, _, _ -> },
-    onCreateVmWithIso: (MarketplaceItem, String, String) -> Unit = { _, _, _ -> }
+    onCreateVmWithIso: (MarketplaceItem, String, String) -> Unit = { _, _, _ -> },
+    onAddPreconfiguredVm: (VMModel) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -913,19 +1228,44 @@ fun RedBoxVmsMarketplaceScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedItem by remember { mutableStateOf<MarketplaceItem?>(null) }
     var showCleanerDialog by remember { mutableStateOf(false) }
+    var showDownloadManagerDialog by remember { mutableStateOf(false) }
+    var pendingDownloadAdItem by remember { mutableStateOf<MarketplaceItem?>(null) }
 
-    // Download & extract tracking per item
-    val downloadProgress = remember { mutableStateMapOf<String, Float>() }
-    val downloadStatusText = remember { mutableStateMapOf<String, String>() }
-    val downloadJobs = remember { mutableMapOf<String, Job>() }
+    // Download Manager integration (persists across tab switches + multi-connection Turbo speed)
+    LaunchedEffect(Unit) {
+        RedBoxDownloadManager.ensureInitialized(context)
+    }
     val extraDownloadCounts = remember { mutableStateMapOf<String, Int>() }
     val downloadedFilesVersion = remember { mutableIntStateOf(0) }
     val extractingItemIds = remember { mutableStateListOf<String>() }
 
-    // Load persisted extra download counts once
-    LaunchedEffect(Unit) {
+    // Synchronize file state & download counts whenever RedBoxDownloadManager completes or deletes a file
+    val managerFilesVersion = RedBoxDownloadManager.filesVersion
+    LaunchedEffect(managerFilesVersion) {
+        downloadedFilesVersion.intValue = managerFilesVersion
         RedBoxMarketplaceCatalog.items.forEach { item ->
             extraDownloadCounts[item.id] = MarketplaceStorePrefs.getExtraDownloads(context, item.id)
+        }
+    }
+
+    val activeDownloadProgress = RedBoxDownloadManager.tasks.values
+        .filter { it.isRunning || it.state == DownloadState.PAUSED }
+        .associate { it.id to it.progress }
+    val hasActiveDownload = RedBoxDownloadManager.hasActiveDownloads
+
+    // Lazily retry UMP consent (if launched offline) and preload 1 optional rewarded ad
+    // exclusively inside Marketplace when no VM or download is active.
+    LaunchedEffect(
+        isVmRunning,
+        hasActiveDownload,
+        AdMobManager.isSdkInitialized,
+        AdMobManager.canRequestAds
+    ) {
+        if (!isVmRunning && !hasActiveDownload) {
+            MarketplaceAdCoordinator.findActivity(context)?.let { activity ->
+                AdMobManager.ensureReadyIfNeeded(activity)
+            }
+            RewardedAdManager.preload(context)
         }
     }
 
@@ -993,139 +1333,19 @@ fun RedBoxVmsMarketplaceScreen(
     }
 
     fun startDownload(item: MarketplaceItem) {
-        if (downloadJobs[item.id]?.isActive == true) return
+        RedBoxDownloadManager.enqueueMarketplaceItem(context, item)
+    }
 
-        val job = scope.launch {
-            downloadProgress[item.id] = 0f
-            downloadStatusText[item.id] = "Connecting..."
-            val targetFile = downloadedFileFor(item)
-            val tempFile = File(downloadsDir, "${item.fileName}.part")
+    fun pauseDownload(item: MarketplaceItem) {
+        RedBoxDownloadManager.pauseDownload(item.id)
+    }
 
-            try {
-                withContext(Dispatchers.IO) {
-                    var currentUrl = item.downloadUrl
-                    var connection: HttpURLConnection? = null
-                    var redirects = 0
-                    while (redirects < 10) {
-                        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 20_000
-                            readTimeout = 60_000
-                            instanceFollowRedirects = false
-                            setRequestProperty("User-Agent", RedBoxMarketplaceCatalog.resolveUserAgentForUrl(currentUrl))
-                            setRequestProperty("Accept", "*/*")
-                            setRequestProperty("Accept-Encoding", "identity")
-                        }
-                        val code = conn.responseCode
-                        if (code in 300..399) {
-                            val location = conn.getHeaderField("Location")
-                            conn.disconnect()
-                            if (location.isNullOrBlank()) {
-                                throw IllegalStateException("Redirect missing target URL")
-                            }
-                            currentUrl = RedBoxMarketplaceCatalog.resolveSafeRedirectUrl(currentUrl, location)
-                            redirects++
-                        } else {
-                            connection = conn
-                            break
-                        }
-                    }
-
-                    val activeConn = connection ?: throw IllegalStateException("Too many redirects")
-                    try {
-                        val code = activeConn.responseCode
-                        if (code !in 200..299) {
-                            throw IllegalStateException("Server returned HTTP $code")
-                        }
-                        val totalBytes = activeConn.contentLengthLong
-                        if (totalBytes > 0L) {
-                            val freeBytes = downloadsDir.usableSpace
-                            if (freeBytes in 1 until (totalBytes + 16L * 1024L * 1024L)) {
-                                val needMb = (totalBytes / (1024L * 1024L)) + 16L
-                                throw IllegalStateException("Not enough free storage (need ~${needMb} MB)")
-                            }
-                        }
-                        activeConn.inputStream.use { input ->
-                            FileOutputStream(tempFile).use { output ->
-                                val buffer = ByteArray(64 * 1024)
-                                var downloaded = 0L
-                                var lastUiUpdate = 0L
-                                while (isActive) {
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    downloaded += read
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastUiUpdate >= 120L) {
-                                        lastUiUpdate = now
-                                        val progress = if (totalBytes > 0) {
-                                            (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                        } else {
-                                            -1f
-                                        }
-                                        val mbDone = downloaded / (1024f * 1024f)
-                                        val statusLabel = if (totalBytes > 0) {
-                                            val mbTotal = totalBytes / (1024f * 1024f)
-                                            String.format(
-                                                Locale.US,
-                                                "Downloading %d%% (%.1f / %.1f MB)",
-                                                (progress * 100).roundToInt(),
-                                                mbDone,
-                                                mbTotal
-                                            )
-                                        } else {
-                                            String.format(Locale.US, "Downloading %.1f MB...", mbDone)
-                                        }
-                                        withContext(Dispatchers.Main) {
-                                            downloadProgress[item.id] = progress
-                                            downloadStatusText[item.id] = statusLabel
-                                        }
-                                    }
-                                }
-                                if (!isActive) throw CancellationException()
-                            }
-                        }
-                    } finally {
-                        activeConn.disconnect()
-                    }
-
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!tempFile.renameTo(targetFile)) {
-                        tempFile.copyTo(targetFile, overwrite = true)
-                        tempFile.delete()
-                    }
-                }
-
-                val newExtra = MarketplaceStorePrefs.incrementDownloads(context, item.id)
-                extraDownloadCounts[item.id] = newExtra
-                downloadProgress.remove(item.id)
-                downloadStatusText.remove(item.id)
-                downloadedFilesVersion.intValue++
-                RedBoxSupportLog.add("Marketplace downloaded '${item.name}' (${item.fileName})")
-                Toast.makeText(context, "Downloaded ${item.name}", Toast.LENGTH_SHORT).show()
-            } catch (_: CancellationException) {
-                tempFile.delete()
-                downloadProgress.remove(item.id)
-                downloadStatusText.remove(item.id)
-                Toast.makeText(context, "Download cancelled", Toast.LENGTH_SHORT).show()
-            } catch (error: Exception) {
-                tempFile.delete()
-                downloadProgress.remove(item.id)
-                downloadStatusText.remove(item.id)
-                RedBoxSupportLog.add("Marketplace download failed for '${item.name}': ${error.message}")
-                Toast.makeText(
-                    context,
-                    "Download failed: ${error.message ?: "check internet connection"}",
-                    Toast.LENGTH_LONG
-                ).show()
-            } finally {
-                downloadJobs.remove(item.id)
-            }
-        }
-        downloadJobs[item.id] = job
+    fun resumeDownload(item: MarketplaceItem) {
+        RedBoxDownloadManager.resumeDownload(context, item.id)
     }
 
     fun cancelDownload(item: MarketplaceItem) {
-        downloadJobs[item.id]?.cancel()
+        RedBoxDownloadManager.cancelDownload(context, item.id)
     }
 
     fun copyToSharedFolder(item: MarketplaceItem) {
@@ -1210,6 +1430,38 @@ fun RedBoxVmsMarketplaceScreen(
         )
     }
 
+    if (showDownloadManagerDialog) {
+        RedBoxDownloadManagerDialog(
+            onDismiss = {
+                showDownloadManagerDialog = false
+                downloadedFilesVersion.intValue++
+            }
+        )
+    }
+
+    pendingDownloadAdItem?.let { itemForAd ->
+        MarketplaceDownloadAdDialog(
+            item = itemForAd,
+            onWatchAdAndDownload = {
+                pendingDownloadAdItem = null
+                MarketplaceAdCoordinator.showAdThenDownload(
+                    context = context,
+                    item = itemForAd,
+                    isVmRunning = isVmRunning,
+                    isDownloadActive = hasActiveDownload,
+                    onContinueDownload = { startDownload(itemForAd) }
+                )
+            },
+            onSkipAndDownload = {
+                pendingDownloadAdItem = null
+                startDownload(itemForAd)
+            },
+            onDismiss = {
+                pendingDownloadAdItem = null
+            }
+        )
+    }
+
     AnimatedContent(
         targetState = selectedItem,
         transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -1217,6 +1469,8 @@ fun RedBoxVmsMarketplaceScreen(
     ) { activeItem ->
         if (activeItem != null) {
             val isoFile = resolvedIsoFileFor(activeItem)
+            val activeTask = RedBoxDownloadManager.tasks[activeItem.id]
+            val itemDownloadingOrPaused = activeTask != null && (activeTask.isRunning || activeTask.state == DownloadState.PAUSED)
             MarketplaceDetailScreen(
                 modifier = modifier,
                 item = activeItem,
@@ -1226,11 +1480,25 @@ fun RedBoxVmsMarketplaceScreen(
                 isExtracting = activeItem.id in extractingItemIds,
                 resolvedIsoFile = isoFile,
                 savedVMs = savedVMs,
-                progress = downloadProgress[activeItem.id],
-                statusText = downloadStatusText[activeItem.id],
+                isVmRunning = isVmRunning,
+                isDownloadActive = hasActiveDownload,
+                progress = if (itemDownloadingOrPaused) activeTask?.progress else null,
+                isPaused = activeTask?.state == DownloadState.PAUSED,
+                statusText = if (itemDownloadingOrPaused) activeTask?.formattedStatusLine() else null,
                 onBack = { selectedItem = null },
-                onDownload = { startDownload(activeItem) },
+                onDownload = {
+                    MarketplaceAdCoordinator.handleDownloadClick(
+                        item = activeItem,
+                        isVmRunning = isVmRunning,
+                        isDownloadActive = hasActiveDownload,
+                        onShowAdOpportunity = { pendingDownloadAdItem = activeItem },
+                        onStartDownloadImmediately = { startDownload(activeItem) }
+                    )
+                },
+                onPause = { pauseDownload(activeItem) },
+                onResume = { resumeDownload(activeItem) },
                 onCancel = { cancelDownload(activeItem) },
+                onOpenDownloadManager = { showDownloadManagerDialog = true },
                 onExtractIso = { extractIsoForItem(activeItem) },
                 onMountIsoOnVm = { vmIdx, asDriver ->
                     val f = isoFile
@@ -1260,9 +1528,21 @@ fun RedBoxVmsMarketplaceScreen(
                 onSearchChanged = { searchQuery = it },
                 extraDownloadCounts = extraDownloadCounts,
                 isItemDownloaded = { isItemDownloaded(it) },
-                activeDownloadProgress = downloadProgress,
+                activeDownloadProgress = activeDownloadProgress,
+                activeDownloadCount = RedBoxDownloadManager.activeDownloadCount,
+                isVmRunning = isVmRunning,
+                isDownloadActive = hasActiveDownload,
+                onOpenDownloadManager = { showDownloadManagerDialog = true },
                 onOpenCleaner = { showCleanerDialog = true },
-                onItemClick = { selectedItem = it }
+                onItemClick = { selectedItem = it },
+                onAddPreconfiguredVm = { profile ->
+                    onAddPreconfiguredVm(profile.template)
+                    Toast.makeText(
+                        context,
+                        "Added '${profile.template.name}' to your VM Library! Attach your disk or ISO in Edit VM.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             )
         }
     }
@@ -1401,11 +1681,26 @@ private fun MarketplaceBrowseScreen(
     extraDownloadCounts: Map<String, Int>,
     isItemDownloaded: (MarketplaceItem) -> Boolean,
     activeDownloadProgress: Map<String, Float>,
+    activeDownloadCount: Int,
+    isVmRunning: Boolean,
+    isDownloadActive: Boolean,
+    onOpenDownloadManager: () -> Unit,
     onOpenCleaner: () -> Unit,
-    onItemClick: (MarketplaceItem) -> Unit
+    onItemClick: (MarketplaceItem) -> Unit,
+    onAddPreconfiguredVm: (PreconfiguredVmProfile) -> Unit
 ) {
     val playGreen = if (RedBoxIsDark) Color(0xFF00C875) else Color(0xFF01875F)
     val allItems = RedBoxMarketplaceCatalog.items
+    val filteredPrebuiltVms = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) RedBoxPreconfiguredVmCatalog.profiles
+        else RedBoxPreconfiguredVmCatalog.profiles.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.summary.contains(q, ignoreCase = true) ||
+                it.specsLine.contains(q, ignoreCase = true) ||
+                it.badge.contains(q, ignoreCase = true)
+        }
+    }
 
     val filteredItems = remember(selectedCategory, searchQuery) {
         allItems.filter { item ->
@@ -1467,6 +1762,34 @@ private fun MarketplaceBrowseScreen(
                             fontSize = 11.sp,
                             color = RedBoxTextSecondary
                         )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (activeDownloadCount > 0) playGreen.copy(alpha = 0.2f) else RedBoxSurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeDownloadCount > 0) playGreen.copy(alpha = 0.55f) else RedBoxCardBorder
+                        ),
+                        modifier = Modifier.clickable { onOpenDownloadManager() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Download Manager",
+                                tint = if (activeDownloadCount > 0) playGreen else RedBoxCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (activeDownloadCount > 0) "$activeDownloadCount" else "DL",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (activeDownloadCount > 0) playGreen else RedBoxTextPrimary
+                            )
+                        }
                     }
                     IconButton(onClick = onOpenCleaner) {
                         Icon(
@@ -1580,9 +1903,88 @@ private fun MarketplaceBrowseScreen(
         }
 
         // ====================================================================
-        // 3. EDITOR'S CHOICE SPOTLIGHT BANNER (when browsing All without search)
+        // 3. PRECONFIGURED VIRTUAL MACHINES SHELF + EDITOR'S CHOICE (For you)
         // ====================================================================
-        if (selectedCategory == MarketplaceCategory.ALL && searchQuery.isBlank()) {
+        if (selectedCategory == MarketplaceCategory.PRECONFIGURED_VMS) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = RedBoxCardBg,
+                    border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Computer, null, tint = RedBoxCyan, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Preconfigured Virtual Machines",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                color = RedBoxTextPrimary
+                            )
+                            Text(
+                                text = "Tap 'Add to Library' to create a fully tuned VM profile in 1 tap, then attach your own ISO or QCOW2/IMG disk.",
+                                fontSize = 11.5.sp,
+                                color = RedBoxTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+            items(filteredPrebuiltVms, key = { it.id }) { profile ->
+                PreconfiguredVmMarketCard(
+                    profile = profile,
+                    playGreen = playGreen,
+                    onAdd = { onAddPreconfiguredVm(profile) }
+                )
+            }
+        } else if (selectedCategory == MarketplaceCategory.ALL && searchQuery.isBlank()) {
+            // Featured Preconfigured Virtual Machines horizontal shelf right at the top!
+            item(key = "shelf_preconfigured_vms") {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Preconfigured Virtual Machines",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RedBoxTextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { onCategorySelected(MarketplaceCategory.PRECONFIGURED_VMS) }) {
+                            Text(
+                                text = "See all →",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = playGreen
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(RedBoxPreconfiguredVmCatalog.profiles, key = { it.id }) { profile ->
+                            PreconfiguredVmShelfCard(
+                                profile = profile,
+                                onAdd = { onAddPreconfiguredVm(profile) }
+                            )
+                        }
+                    }
+                }
+            }
+
             val featured = allItems.first { it.id == "firefox-52-9-esr" }
             item {
                 Card(
@@ -1705,6 +2107,33 @@ private fun MarketplaceBrowseScreen(
                         }
                     }
                 }
+
+                // Clearly labeled Sponsored Native Ads placed naturally between shelves
+                if (cat == MarketplaceCategory.FREE_OS) {
+                    item(key = "marketplace_home_native_1") {
+                        MarketplaceSponsoredNativeSlot(
+                            slotKey = "marketplace_home_native_1",
+                            isVmRunning = isVmRunning,
+                            isDownloadActive = isDownloadActive
+                        )
+                    }
+                } else if (cat == MarketplaceCategory.RETRO_GAMES) {
+                    item(key = "marketplace_home_native_2") {
+                        MarketplaceSponsoredNativeSlot(
+                            slotKey = "marketplace_home_native_2",
+                            isVmRunning = isVmRunning,
+                            isDownloadActive = isDownloadActive
+                        )
+                    }
+                }
+            }
+
+            // Optional Rewarded Ad card to support free RedBox without mandatory Premium
+            item(key = "marketplace_optional_reward_card") {
+                MarketplaceOptionalRewardSupportCard(
+                    isVmRunning = isVmRunning,
+                    isDownloadActive = isDownloadActive
+                )
             }
         } else {
             // Filtered / Category List View (Google Play Top Charts Row Style)
@@ -1737,17 +2166,203 @@ private fun MarketplaceBrowseScreen(
                     }
                 }
             } else {
-                items(filteredItems, key = { it.id }) { item ->
+                val nativeInterval = AdMobManager.remoteSettings.nativeAdInsertInterval.coerceAtLeast(2)
+                val allowCategoryNativeAds = shouldShowNativeAdsInCategoryList(selectedCategory)
+                itemsIndexed(filteredItems, key = { _, item -> item.id }) { index, item ->
                     val dlProgress = activeDownloadProgress[item.id]
-                    MarketplaceListRow(
-                        item = item,
-                        totalDownloads = item.baseDownloads + (extraDownloadCounts[item.id] ?: 0),
-                        isDownloaded = isItemDownloaded(item),
-                        downloadProgress = dlProgress,
-                        playGreen = playGreen,
-                        onClick = { onItemClick(item) }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MarketplaceListRow(
+                            item = item,
+                            totalDownloads = item.baseDownloads + (extraDownloadCounts[item.id] ?: 0),
+                            isDownloaded = isItemDownloaded(item),
+                            downloadProgress = dlProgress,
+                            playGreen = playGreen,
+                            onClick = { onItemClick(item) }
+                        )
+                        if (allowCategoryNativeAds && (index + 1) % nativeInterval == 0) {
+                            MarketplaceSponsoredNativeSlot(
+                                slotKey = "list_${selectedCategory.id}_$index",
+                                isVmRunning = isVmRunning,
+                                isDownloadActive = isDownloadActive
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clearly labeled Sponsored Adaptive Banner pinned cleanly at bottom of Marketplace
+        item(key = "marketplace_bottom_banner") {
+            MarketplaceSponsoredBannerSlot(
+                isVmRunning = isVmRunning,
+                isDownloadActive = isDownloadActive
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreconfiguredVmShelfCard(
+    profile: PreconfiguredVmProfile,
+    onAdd: () -> Unit
+) {
+    val accent = Color(profile.accentHex)
+    Surface(
+        modifier = Modifier
+            .width(230.dp)
+            .clickable { onAdd() },
+        shape = RoundedCornerShape(18.dp),
+        color = RedBoxCardBg,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accent.copy(alpha = 0.18f),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Computer, null, tint = accent, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = profile.badge,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accent
                     )
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = profile.name,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = RedBoxTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = profile.specsLine,
+                fontSize = 10.sp,
+                color = accent,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = profile.summary,
+                fontSize = 11.sp,
+                color = RedBoxTextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 15.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onAdd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White)
+            ) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add to Library", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreconfiguredVmMarketCard(
+    profile: PreconfiguredVmProfile,
+    playGreen: Color,
+    onAdd: () -> Unit
+) {
+    val accent = Color(profile.accentHex)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = RedBoxCardBg,
+        border = BorderStroke(1.dp, RedBoxCardBorder)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.18f),
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Computer, null, tint = accent, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = profile.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxTextPrimary,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = accent.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = profile.badge,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accent
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = profile.specsLine,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = profile.summary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = RedBoxTextSecondary
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onAdd,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White)
+            ) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add Preconfigured VM to Library", fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
         }
     }
@@ -1940,11 +2555,17 @@ private fun MarketplaceDetailScreen(
     isExtracting: Boolean,
     resolvedIsoFile: File?,
     savedVMs: List<VMModel>,
+    isVmRunning: Boolean,
+    isDownloadActive: Boolean,
     progress: Float?,
+    isPaused: Boolean,
     statusText: String?,
     onBack: () -> Unit,
     onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit,
+    onOpenDownloadManager: () -> Unit,
     onExtractIso: () -> Unit,
     onMountIsoOnVm: (Int, Boolean) -> Unit,
     onCreateLiveVm: () -> Unit,
@@ -2260,17 +2881,24 @@ private fun MarketplaceDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     color = RedBoxSurface,
-                    border = BorderStroke(1.dp, playGreen.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, (if (isPaused) RedBoxCyan else playGreen).copy(alpha = 0.45f))
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = statusText ?: "Downloading...",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RedBoxTextPrimary,
                                 modifier = Modifier.weight(1f)
                             )
+                            TextButton(onClick = if (isPaused) onResume else onPause) {
+                                Text(
+                                    text = if (isPaused) "Resume" else "Pause",
+                                    color = if (isPaused) playGreen else RedBoxCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             TextButton(onClick = onCancel) {
                                 Text("Cancel", color = RedBoxCrimson, fontWeight = FontWeight.Bold)
                             }
@@ -2282,7 +2910,7 @@ private fun MarketplaceDetailScreen(
                                     .fillMaxWidth()
                                     .height(7.dp)
                                     .clip(RoundedCornerShape(50)),
-                                color = playGreen,
+                                color = if (isPaused) RedBoxCyan else playGreen,
                                 trackColor = RedBoxDivider
                             )
                         } else {
@@ -2294,6 +2922,17 @@ private fun MarketplaceDetailScreen(
                                 color = playGreen,
                                 trackColor = RedBoxDivider
                             )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = onOpenDownloadManager) {
+                                Icon(Icons.Filled.Bolt, null, tint = RedBoxCyan, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Open Download Manager", fontSize = 11.5.sp, color = RedBoxCyan, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -2725,6 +3364,13 @@ private fun MarketplaceDetailScreen(
                 }
             }
         }
+
+        // Clearly labeled bottom banner (strictly hidden during active downloads or running VMs)
+        Spacer(Modifier.height(20.dp))
+        MarketplaceSponsoredBannerSlot(
+            isVmRunning = isVmRunning,
+            isDownloadActive = isDownloadActive || progress != null
+        )
     }
 }
 

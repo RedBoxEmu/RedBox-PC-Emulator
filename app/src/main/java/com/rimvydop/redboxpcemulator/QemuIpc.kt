@@ -17,6 +17,26 @@ object QemuIpc {
     const val MSG_MOUSE_ABS = 8
     const val MSG_SET_RGE_FPS = 9
 
+    // v2.0.0 Milestone 1: Live QMP Power, Snapshots, Hot-Swap & Monitor IPC
+    const val MSG_VM_PAUSE = 10
+    const val MSG_VM_RESUME = 11
+    const val MSG_VM_ACPI_POWERDOWN = 12
+    const val MSG_VM_RESET = 13
+    const val MSG_SNAPSHOT_LIST = 14
+    const val MSG_SNAPSHOT_SAVE = 15
+    const val MSG_SNAPSHOT_LOAD = 16
+    const val MSG_SNAPSHOT_DELETE = 17
+    const val MSG_HOTSWAP_CDROM = 18
+    const val MSG_EJECT_CDROM = 19
+    const val MSG_MONITOR_CMD = 20
+
+    // v2.0.0 Milestone 2: RGE v3.0 GPU Shader & Hardware Mode Live Control
+    const val MSG_SET_RGE_SHADER = 21
+    const val MSG_SET_RGE_GPU_MODE = 22
+
+    // v2.0.0 Final: Live Audio Master Volume / Mute IPC
+    const val MSG_SET_AUDIO_VOLUME = 23
+
     // QEMU process -> Main process
     const val MSG_VM_STARTING = 100
     const val MSG_VM_RUNNING = 101
@@ -24,8 +44,12 @@ object QemuIpc {
     const val MSG_VM_STOPPED = 103
     const val MSG_VM_ERROR = 104
     const val MSG_RGE_TELEMETRY = 105
+    const val MSG_QMP_RESULT = 106
+    const val MSG_SNAPSHOT_LIST_RESULT = 107
+    const val MSG_VM_PAUSED_STATE = 108
 
     // VM configuration Bundle keys
+    const val KEY_ARCHITECTURE = "architecture"
     const val KEY_RAM_MB = "ram_mb"
     const val KEY_CPU_CORES = "cpu_cores"
 
@@ -50,6 +74,7 @@ object QemuIpc {
 
     // Audio
     const val KEY_SOUND_CARD = "sound_card"
+    const val KEY_AUDIO_VOLUME = "audio_volume"
 
     // v1.4.0 Performance & Control options
     const val KEY_USB_CONTROLLER = "usb_controller"
@@ -67,6 +92,32 @@ object QemuIpc {
     const val KEY_VIRTIO_BALLOON = "virtio_balloon"
     const val KEY_USB_DRIVE_URI = "usb_drive_uri"
     const val KEY_USB_DRIVE_NAME = "usb_drive_name"
+
+    // v2.0.0 Core Engine 2.0 options & QMP control keys
+    const val KEY_VM_NAME = "vm_name"
+    const val KEY_SANDBOX_MODE = "sandbox_mode"
+    const val KEY_FLOPPY_URI = "floppy_uri"
+    const val KEY_FLOPPY_NAME = "floppy_name"
+    const val KEY_SHARED_FOLDER_MODE = "shared_folder_mode"
+    const val KEY_ENABLE_KVM = "enable_kvm"
+    const val KEY_EFFECTIVE_RAM_MB = "effective_ram_mb"
+    const val KEY_REQUESTED_RAM_MB = "requested_ram_mb"
+    const val KEY_RAM_CLAMPED = "ram_clamped"
+    const val KEY_EFFECTIVE_TCG_MB = "effective_tcg_mb"
+    const val KEY_REQUESTED_TCG_MB = "requested_tcg_mb"
+    const val KEY_BELOW_4G_MB = "below_4g_mb"
+    const val KEY_ABOVE_4G_MB = "above_4g_mb"
+    const val KEY_RGE_GPU_SWAP_COUNT = "rge_gpu_swap_count"
+    const val KEY_DIAGNOSTIC_NOTE = "diagnostic_note"
+    const val KEY_SNAPSHOT_NAME = "snapshot_name"
+    const val KEY_SNAPSHOTS_ENCODED = "snapshots_encoded"
+    const val KEY_HOTSWAP_DEVICE_ID = "hotswap_device_id"
+    const val KEY_HOTSWAP_URI = "hotswap_uri"
+    const val KEY_MONITOR_CMD = "monitor_cmd"
+    const val KEY_QMP_ACTION = "qmp_action"
+    const val KEY_QMP_OK = "qmp_ok"
+    const val KEY_QMP_OUTPUT = "qmp_output"
+    const val KEY_VM_IS_PAUSED = "vm_is_paused"
 
     // File descriptors transferred through Binder.
     const val KEY_DISK_FD = "disk_fd"
@@ -98,11 +149,15 @@ object QemuIpc {
     const val KEY_KEYBOARD_KEY_CODE = "keyboard_key_code"
     const val KEY_KEYBOARD_KEY_DOWN = "keyboard_key_down"
 
-    // RGE v2.2 Telemetry, Thermal & FPS control
+    // RGE v3.0 GPU Telemetry, Thermal, Shaders & FPS control
     const val KEY_RGE_TARGET_FPS = "rge_target_fps"
     const val KEY_RGE_LIVE_FPS = "rge_live_fps"
     const val KEY_RGE_GUEST_WIDTH = "rge_guest_width"
     const val KEY_RGE_GUEST_HEIGHT = "rge_guest_height"
+    const val KEY_RGE_GPU_ACTIVE = "rge_gpu_active"
+    const val KEY_RGE_GPU_NAME = "rge_gpu_name"
+    const val KEY_RGE_SHADER_MODE = "rge_shader_mode"
+    const val KEY_RGE_GPU_ENABLED = "rge_gpu_enabled"
     const val KEY_BATTERY_TEMP_TENTHS = "battery_temp_tenths"
     const val KEY_THERMAL_STATUS = "thermal_status"
 

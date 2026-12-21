@@ -137,11 +137,17 @@ object RedBoxDeviceReadiness {
         val safeCores = cpuCores.coerceAtLeast(1)
         val safeBig = bigCores.coerceIn(1, safeCores)
 
-        // Conservative safe guest RAM ceiling so Android LMK never kills :qemu
-        val budgetByTotal = (totalRamMb * 0.42).toInt()
-        val budgetByAvail = ((availableRamMb - 900L).coerceAtLeast(512L)).toInt()
-        val rawRecommendedRam = minOf(budgetByTotal, budgetByAvail.coerceAtLeast(1024))
+        // Safe guest RAM ceiling aligned with v2.0.0 RedBoxMemoryGuard (full 4 GB on 6-8 GB hosts)
+        val safeBudget = RedBoxMemoryGuard.computeSafeBudget(
+            requestedRamMb = 8192,
+            requestedTcgCacheMb = 256,
+            hostTotalRamMb = totalRamMb.toInt(),
+            hostAvailRamMb = availableRamMb.toInt()
+        )
+        val rawRecommendedRam = safeBudget.effectiveRamMb
         val recommendedMaxRamMb = when {
+            rawRecommendedRam >= 8192 -> 8192
+            rawRecommendedRam >= 6144 -> 6144
             rawRecommendedRam >= 4096 -> 4096
             rawRecommendedRam >= 3072 -> 3072
             rawRecommendedRam >= 2048 -> 2048
@@ -158,8 +164,9 @@ object RedBoxDeviceReadiness {
         }
 
         val recommendedTcgCacheMb = when {
+            totalRamMb >= 10500 -> 512
             totalRamMb >= 6144 -> 256
-            totalRamMb >= 4096 -> 192
+            totalRamMb >= 4096 -> 256
             else -> 128
         }
 
@@ -365,7 +372,8 @@ object RedBoxFullBackupCodec {
         isoImage = if (vm.isoImage.startsWith("content://")) "" else vm.isoImage,
         driverIsoImage = if (vm.driverIsoImage.startsWith("content://")) "" else vm.driverIsoImage,
         sharedDiskImage = if (vm.sharedDiskImage.startsWith("content://")) "" else vm.sharedDiskImage,
-        usbDriveImage = if (vm.usbDriveImage.startsWith("content://")) "" else vm.usbDriveImage
+        usbDriveImage = if (vm.usbDriveImage.startsWith("content://")) "" else vm.usbDriveImage,
+        floppyImage = if (vm.floppyImage.startsWith("content://")) "" else vm.floppyImage
     )
 
     fun buildBackupJson(
@@ -383,7 +391,7 @@ object RedBoxFullBackupCodec {
         }
         val root = JSONObject().apply {
             put("type", BACKUP_TYPE)
-            put("redboxVersion", "1.5.1")
+            put("redboxVersion", "2.0.0")
             put("exportedAtEpochMs", nowEpochMs)
             put("profileName", profileName.take(64))
             put("darkTheme", darkTheme)

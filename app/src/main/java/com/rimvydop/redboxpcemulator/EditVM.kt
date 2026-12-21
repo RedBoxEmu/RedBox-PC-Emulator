@@ -121,6 +121,13 @@ fun EditVMScreen(
     var usbDriveImage by remember(vm) { mutableStateOf(vm.usbDriveImage) }
     var usbDriveImageName by remember(vm) { mutableStateOf(vm.usbDriveImageName) }
 
+    // v2.0.0 Core Engine options
+    var floppyImage by remember(vm) { mutableStateOf(vm.floppyImage) }
+    var floppyImageName by remember(vm) { mutableStateOf(vm.floppyImageName) }
+    var sandboxMode by remember(vm) { mutableStateOf(vm.sandboxMode) }
+    var sharedFolderMode by remember(vm) { mutableStateOf(vm.sharedFolderMode) }
+    var enableKvm by remember(vm) { mutableStateOf(vm.enableKvm) }
+
     // Active Category Tab
     var selectedCategory by remember { mutableIntStateOf(0) }
     val categories = listOf(
@@ -130,9 +137,10 @@ fun EditVMScreen(
         "System" to Icons.Filled.Tune
     )
 
-    // New Disk Dialog State
+    // New Disk Dialog State (v2.0 QCOW2 v3 + Raw Studio)
     var showCreateDiskDialog by remember { mutableStateOf(false) }
-    var newDiskName by remember { mutableStateOf("RedBoxDisk.img") }
+    var newDiskFormat by remember { mutableStateOf(RedBoxDiskFormat.QCOW2) }
+    var newDiskName by remember { mutableStateOf("RedBoxDisk.qcow2") }
     var newDiskSizeGb by remember { mutableIntStateOf(32) }
 
     // Custom RAM & CPU Modal Option Dialogs
@@ -164,20 +172,20 @@ fun EditVMScreen(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
-            val finalName = newDiskName
-                .trim()
-                .ifBlank { "RedBoxDisk.img" }
-                .let { if (it.endsWith(".img", ignoreCase = true)) it else "$it.img" }
+            val chosenFormat = newDiskFormat
+            val finalName = RedBoxDiskStudio.normalizeDiskFileName(newDiskName, chosenFormat)
             val requestedSizeGb = newDiskSizeGb
-            val sizeBytes = requestedSizeGb.toLong() * 1024L * 1024L * 1024L
 
-            storageBusyMessage = "Creating $finalName ($requestedSizeGb GB)..."
+            storageBusyMessage = "Creating $finalName ($requestedSizeGb GB ${chosenFormat.id.uppercase()})..."
             ioScope.launch {
                 val errorMsg = withContext(Dispatchers.IO) {
                     try {
-                        context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                            Os.ftruncate(pfd.fileDescriptor, sizeBytes)
-                        } ?: throw IllegalStateException("Could not open new disk file")
+                        RedBoxDiskStudio.createBlankDiskAtUri(
+                            context = context,
+                            uri = uri,
+                            sizeGb = requestedSizeGb,
+                            format = chosenFormat
+                        )
                         persistUri(uri)
                         null
                     } catch (error: Throwable) {
@@ -188,7 +196,12 @@ fun EditVMScreen(
                 if (errorMsg == null) {
                     diskImage = uri.toString()
                     diskImageName = finalName
-                    Toast.makeText(context, "Created $finalName ($requestedSizeGb GB)", Toast.LENGTH_LONG).show()
+                    val formatNote = if (chosenFormat == RedBoxDiskFormat.QCOW2) {
+                        "QCOW2 v3 · ~256 KB · Snapshots Ready"
+                    } else {
+                        "Sparse Raw"
+                    }
+                    Toast.makeText(context, "Created $finalName ($requestedSizeGb GB $formatNote)", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(context, "Could not create disk: $errorMsg", Toast.LENGTH_LONG).show()
                 }
@@ -337,6 +350,23 @@ fun EditVMScreen(
         }
     }
 
+    val floppyPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            floppyImage = uri.toString()
+            storageBusyMessage = "Reading floppy image details..."
+            ioScope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    persistUri(uri)
+                    displayName(uri)
+                }
+                floppyImageName = resolvedName
+                storageBusyMessage = null
+            }
+        }
+    }
+
     fun saveCurrentModel() {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty()) {
@@ -365,7 +395,8 @@ fun EditVMScreen(
                     diskInterface = diskInterface,
                     displayAdapter = displayAdapter,
                     graphicsEngine = graphicsEngine,
-                    threeDAcceleration = threeDAcceleration && displayAdapter == "VirtIO VGA",
+                    threeDAcceleration = threeDAcceleration &&
+                        (displayAdapter == "VirtIO VGA" || displayAdapter == "VirtIO GPU (PCI)"),
                     networkEnabled = networkEnabled,
                     networkAdapter = networkAdapter,
                     networkMode = networkMode,
@@ -389,6 +420,11 @@ fun EditVMScreen(
                     virtioBalloon = virtioBalloon,
                     usbDriveImage = usbDriveImage,
                     usbDriveImageName = usbDriveImageName,
+                    floppyImage = floppyImage,
+                    floppyImageName = floppyImageName,
+                    sandboxMode = sandboxMode,
+                    sharedFolderMode = sharedFolderMode,
+                    enableKvm = enableKvm,
                     notes = vm.notes,
                     isFavorite = vm.isFavorite,
                     lastRunEpochMs = vm.lastRunEpochMs,
@@ -398,21 +434,21 @@ fun EditVMScreen(
         }
     }
 
-    // New Disk Dialog
+    // New Disk Dialog (v2.0 QCOW2 v3 + Raw Disk Studio)
     if (showCreateDiskDialog) {
         AlertDialog(
             onDismissRequest = { showCreateDiskDialog = false },
             shape = RoundedCornerShape(22.dp),
             containerColor = RedBoxSurfaceElevated,
             title = {
-                Text("Create Virtual Disk", fontWeight = FontWeight.Black, color = RedBoxTextPrimary, fontSize = 18.sp)
+                Text("Create Virtual Disk (v2.0 Studio)", fontWeight = FontWeight.Black, color = RedBoxTextPrimary, fontSize = 18.sp)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         value = newDiskName,
                         onValueChange = { newDiskName = it },
-                        label = { Text("Disk Name (.img / .vhd / .qcow2)") },
+                        label = { Text("Disk Name (.qcow2 / .img)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -423,6 +459,29 @@ fun EditVMScreen(
                             unfocusedBorderColor = RedBoxCardBorder
                         )
                     )
+
+                    Text("Disk Format", fontWeight = FontWeight.Bold, color = RedBoxTextSecondary, fontSize = 12.sp)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SelectChip(
+                            label = "QCOW2 (Snapshots)",
+                            selected = newDiskFormat == RedBoxDiskFormat.QCOW2,
+                            modifier = Modifier.weight(1f),
+                            accent = RedBoxCyan
+                        ) {
+                            newDiskFormat = RedBoxDiskFormat.QCOW2
+                            newDiskName = RedBoxDiskStudio.normalizeDiskFileName(newDiskName, RedBoxDiskFormat.QCOW2)
+                        }
+                        SelectChip(
+                            label = "Raw (.img)",
+                            selected = newDiskFormat == RedBoxDiskFormat.RAW,
+                            modifier = Modifier.weight(1f),
+                            accent = RedBoxCrimson
+                        ) {
+                            newDiskFormat = RedBoxDiskFormat.RAW
+                            newDiskName = RedBoxDiskStudio.normalizeDiskFileName(newDiskName, RedBoxDiskFormat.RAW)
+                        }
+                    }
 
                     Text("Storage Capacity", fontWeight = FontWeight.Bold, color = RedBoxTextSecondary, fontSize = 12.sp)
 
@@ -450,7 +509,10 @@ fun EditVMScreen(
                     }
 
                     Text(
-                        "Created as a sparse file that grows dynamically on device storage as the guest writes data.",
+                        if (newDiskFormat == RedBoxDiskFormat.QCOW2)
+                            "QCOW2 v3 starts at ~256 KB on any storage, grows dynamically, and supports Live Save/Restore Snapshots."
+                        else
+                            "Sparse Raw (.img) grows dynamically on ext4/f2fs storage (no internal VM snapshots).",
                         fontSize = 11.sp,
                         color = RedBoxTextMuted
                     )
@@ -459,8 +521,7 @@ fun EditVMScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val safeName = newDiskName.trim().ifBlank { "RedBoxDisk.img" }
-                            .let { if (it.contains(".")) it else "$it.img" }
+                        val safeName = RedBoxDiskStudio.normalizeDiskFileName(newDiskName, newDiskFormat)
                         newDiskName = safeName
                         showCreateDiskDialog = false
                         createDiskLauncher.launch(safeName)
@@ -1078,6 +1139,18 @@ fun EditVMScreen(
 
                             HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
 
+                            ToggleRow(
+                                title = "Enable KVM Acceleration (Optional)",
+                                subtitle = "Uses /dev/kvm if supported; safely falls back to Turbo TCG on standard ARM64 devices",
+                                checked = enableKvm,
+                                onCheckedChange = {
+                                    enableKvm = it
+                                    performancePreset = "Custom"
+                                }
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
                             Text("TCG Translation Cache Size:", fontSize = 11.sp, color = RedBoxTextSecondary)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1227,10 +1300,20 @@ fun EditVMScreen(
                                         accent = RedBoxCyan
                                     ) { diskInterface = "VirtIO SCSI" }
                                 }
+                                SelectChip(
+                                    label = "NVMe PCIe SSD (v2.0 · Auto Q35 · Win 10/11 & Linux)",
+                                    selected = diskInterface == "NVMe",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    accent = RedBoxStatusOnline
+                                ) {
+                                    diskInterface = "NVMe"
+                                    machineType = "q35"
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = when (diskInterface) {
+                                    "NVMe" -> "NVMe (v2.0): Native PCIe NVMe SSD controller built into Windows 10/11 & modern Linux (no extra driver needed)."
                                     "VirtIO SCSI" -> "VirtIO SCSI: Ultra-fast paravirtualized SCSI bus."
                                     "VirtIO Block" -> "VirtIO Block: High-speed paravirtualized disk."
                                     "IDE" -> "IDE: Native compatibility for Windows 95, 98, XP."
@@ -1364,6 +1447,32 @@ fun EditVMScreen(
 
                             if (sharedFolderEnabled) {
                                 Spacer(Modifier.height(8.dp))
+                                Text("Shared Folder Transport (v2.0):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "VVFAT (Win/DOS)",
+                                        selected = sharedFolderMode != "VirtIO-9P",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxStatusOnline
+                                    ) { sharedFolderMode = "VVFAT" }
+                                    SelectChip(
+                                        label = "VirtIO-9P (Linux Live)",
+                                        selected = sharedFolderMode == "VirtIO-9P",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { sharedFolderMode = "VirtIO-9P" }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (sharedFolderMode == "VirtIO-9P")
+                                        "Live read/write folder for Linux guests: mount -t 9p -o trans=virtio redbox_share /mnt"
+                                    else
+                                        "Virtual FAT drive visible inside Windows & MS-DOS without extra drivers.",
+                                    fontSize = 10.sp,
+                                    color = RedBoxTextMuted
+                                )
+                                Spacer(Modifier.height(8.dp))
                                 Button(
                                     onClick = { sharedFolderFilePicker.launch(arrayOf("*/*")) },
                                     modifier = Modifier.fillMaxWidth(),
@@ -1417,6 +1526,29 @@ fun EditVMScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (usbDriveImageName.isNotBlank()) "CHANGE USB FLASH DRIVE" else "ATTACH VIRTUAL USB DRIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
+
+                            Text("Virtual Floppy Drive A: (v2.0):", fontSize = 11.sp, color = RedBoxTextSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            if (floppyImageName.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(floppyImageName, color = RedBoxTextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { floppyImage = ""; floppyImageName = "" }) {
+                                        Icon(Icons.Filled.Close, "Eject Floppy", tint = RedBoxTextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { floppyPicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E2D4C))
+                            ) {
+                                Icon(Icons.Filled.Save, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (floppyImageName.isNotBlank()) "CHANGE FLOPPY IMAGE (A:)" else "ATTACH FLOPPY IMAGE (A:)", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -1429,8 +1561,9 @@ fun EditVMScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(
                                     listOf("Standard VGA", "Bochs Display"),
-                                    listOf("VirtIO VGA", "VMware SVGA-II"),
-                                    listOf("QXL VGA", "Cirrus VGA")
+                                    listOf("VirtIO VGA", "VirtIO GPU (PCI)"),
+                                    listOf("VMware SVGA-II", "QXL VGA"),
+                                    listOf("Cirrus VGA")
                                 ).forEach { row ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         row.forEach { adapter ->
@@ -1450,7 +1583,8 @@ fun EditVMScreen(
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = when (displayAdapter) {
-                                    "VirtIO VGA" -> "VirtIO VGA: High performance adapter. Supports 3D hardware acceleration via VirGL."
+                                    "VirtIO VGA" -> "VirtIO VGA: High performance GPU adapter. Supports VirGL 3D & VirtIO-Win WDDM driver."
+                                    "VirtIO GPU (PCI)" -> "VirtIO GPU (PCI): Pure PCIe VirtIO GPU for UEFI/Q35 Windows 10/11 & Linux with VirGL 3D support."
                                     "VMware SVGA-II" -> "VMware SVGA-II: Crisp SVGA-II adapter with fast 2D blitting and broad driver support."
                                     "QXL VGA" -> "QXL VGA: High-res SPICE paravirtualized display adapter."
                                     "Bochs Display" -> "Bochs: Lightweight VBE adapter supporting arbitrary screen resolutions."
@@ -1497,11 +1631,11 @@ fun EditVMScreen(
                                 }
                             }
 
-                            if (displayAdapter == "VirtIO VGA") {
+                            if (displayAdapter == "VirtIO VGA" || displayAdapter == "VirtIO GPU (PCI)") {
                                 HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 10.dp))
                                 ToggleRow(
                                     title = "VirGL 3D Hardware Acceleration",
-                                    subtitle = "Routes OpenGL guest calls to the host Android GPU via libvirglrenderer",
+                                    subtitle = "Routes OpenGL guest calls to Android GPU via libvirglrenderer. Mount VirtIO-Win ISO for Windows GPU drivers.",
                                     checked = threeDAcceleration,
                                     onCheckedChange = { threeDAcceleration = it }
                                 )
@@ -1512,7 +1646,7 @@ fun EditVMScreen(
                         EditSectionCard(title = "Graphics Engine (Display Backend)", icon = Icons.Filled.Tv, accent = RedBoxPurple) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 SelectChip(
-                                    label = "RGE v2.2 (Adaptive)",
+                                    label = "RGE v3.0 GPU (GLES 3.0)",
                                     selected = graphicsEngine == "RGE",
                                     modifier = Modifier.weight(1f),
                                     accent = RedBoxPurple
@@ -1528,9 +1662,9 @@ fun EditVMScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = if (graphicsEngine == "RGE")
-                                    "RGE v2.2: Adaptive idle-throttling NEON presenter with thermal auto-pacing and lowest latency."
+                                    "RGE v3.0 GPU: Native OpenGL ES 3.0 dirty-rect upload, zero-CPU BGRX swizzle & live GLSL shaders (with NEON fallback)."
                                 else
-                                    "SDL: Standard SDL2 surface display backend for legacy compatibility.",
+                                    "SDL: Standard SDL2 surface display backend for legacy compatibility (also auto-used for VirGL 3D).",
                                 fontSize = 11.sp,
                                 color = RedBoxTextMuted
                             )
@@ -1569,6 +1703,21 @@ fun EditVMScreen(
                                         accent = RedBoxCyan
                                     ) { soundCard = "Sound Blaster 16" }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    SelectChip(
+                                        label = "Ensoniq ES1370 (v2.0)",
+                                        selected = soundCard == "Ensoniq ES1370",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "Ensoniq ES1370" }
+
+                                    SelectChip(
+                                        label = "USB Audio (v2.0)",
+                                        selected = soundCard == "USB Audio",
+                                        modifier = Modifier.weight(1f),
+                                        accent = RedBoxCyan
+                                    ) { soundCard = "USB Audio" }
+                                }
                                 SelectChip(
                                     label = "None (Max Speed)",
                                     selected = soundCard == "None (Max Speed)",
@@ -1581,6 +1730,8 @@ fun EditVMScreen(
                                 text = when (soundCard) {
                                     "None (Max Speed)" -> "No audio hardware: eliminates audio DMA overhead for max FPS."
                                     "VirtIO Sound" -> "VirtIO Sound (v1.5): Ultra-low overhead paravirtualized audio for Linux & Win+VirtIO."
+                                    "Ensoniq ES1370" -> "Ensoniq ES1370 (v2.0): Classic PCI sound card built into Windows 98, 2000 & XP."
+                                    "USB Audio" -> "USB Audio (v2.0): Plug-and-play USB audio speaker device for modern Windows/Linux."
                                     "AC97" -> "AC97: Broad legacy audio support for Windows XP & 2000."
                                     "Sound Blaster 16" -> "SB16: Essential for classic DOS games & Windows 95/98."
                                     else -> "Intel HDA (Playback-Only hda-output in v1.5): Clean HD audio with zero mic capture overhead."
@@ -1651,6 +1802,15 @@ fun EditVMScreen(
                                 subtitle = "Allows Linux/VirtIO guests to return unused RAM pages back to Android",
                                 checked = virtioBalloon,
                                 onCheckedChange = { virtioBalloon = it }
+                            )
+
+                            HorizontalDivider(color = RedBoxDivider, modifier = Modifier.padding(vertical = 8.dp))
+
+                            ToggleRow(
+                                title = "Sandbox Mode · Throwaway Boot (v2.0)",
+                                subtitle = "Boots with QEMU -snapshot: all disk writes are discarded automatically on shutdown",
+                                checked = sandboxMode,
+                                onCheckedChange = { sandboxMode = it }
                             )
                         }
 

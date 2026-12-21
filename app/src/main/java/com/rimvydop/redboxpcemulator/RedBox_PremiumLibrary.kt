@@ -55,6 +55,7 @@ fun RedBoxPremiumLibrary(
     savedVMs: List<VMModel>,
     runningVMIndex: Int,
     isRunning: Boolean,
+    thumbnailRefreshTick: Int = 0,
     onCreateVM: () -> Unit,
     onImportVM: () -> Unit = {},
     onToggleFavorite: (Int) -> Unit = {},
@@ -100,11 +101,21 @@ fun RedBoxPremiumLibrary(
         }
         .sortedByDescending { it.second.isFavorite }
 
-    LazyColumn(
+    val isTabletStudio = rememberIsTabletTwoPane()
+    var previewIndex by remember(savedVMs.size) { mutableIntStateOf(0) }
+    val activePreviewIdx = previewIndex.coerceIn(0, (savedVMs.size - 1).coerceAtLeast(0))
+    val previewVm = savedVMs.getOrNull(activePreviewIdx)
+
+    Row(
         modifier = modifier
             .fillMaxSize()
-            .background(RedBoxBackground),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
+            .background(RedBoxBackground)
+    ) {
+    LazyColumn(
+        modifier = Modifier
+            .weight(1.25f)
+            .fillMaxHeight(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // ====================================================================
@@ -453,12 +464,22 @@ fun RedBoxPremiumLibrary(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onVMClick(originalIndex) },
+                        .clickable {
+                            if (isTabletStudio) {
+                                previewIndex = originalIndex
+                            } else {
+                                onVMClick(originalIndex)
+                            }
+                        },
                     shape = RoundedCornerShape(22.dp),
                     color = RedBoxSurface,
                     border = BorderStroke(
-                        1.dp,
-                        if (running) RedBoxStatusOnline.copy(alpha = 0.4f) else RedBoxCardBorder
+                        if (isTabletStudio && activePreviewIdx == originalIndex) 1.5.dp else 1.dp,
+                        when {
+                            running -> RedBoxStatusOnline.copy(alpha = 0.55f)
+                            isTabletStudio && activePreviewIdx == originalIndex -> RedBoxCyan.copy(alpha = 0.7f)
+                            else -> RedBoxCardBorder
+                        }
                     ),
                     shadowElevation = if (RedBoxIsDark) 8.dp else 3.dp
                 ) {
@@ -567,6 +588,14 @@ fun RedBoxPremiumLibrary(
                         if (!compactLayout) {
                             Spacer(Modifier.height(14.dp))
 
+                            RedBoxVmDesktopPreviewBanner(
+                                vmName = vm.name,
+                                isRunning = running,
+                                refreshTick = thumbnailRefreshTick,
+                                height = 118.dp,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+
                             // Specs pills
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -658,6 +687,117 @@ fun RedBoxPremiumLibrary(
                 }
             }
         }
+    }
+
+    // v2.0.0 Tablet Two-Pane Studio Inspector (Redmi Pad Pro / Wide Tablets >= 840dp)
+    if (isTabletStudio && previewVm != null) {
+        val previewRunning = isRunning && runningVMIndex == activePreviewIdx
+        Box(
+            modifier = Modifier
+                .weight(0.95f)
+                .fillMaxHeight()
+                .padding(top = 16.dp, end = 20.dp, bottom = 96.dp)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(26.dp),
+                color = RedBoxSurfaceGlass,
+                border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush),
+                shadowElevation = if (RedBoxIsDark) 16.dp else 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RedBoxLiquidGlassSpecularBrush)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "TABLET STUDIO INSPECTOR",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.8.sp,
+                        color = RedBoxCyan
+                    )
+                    Text(
+                        text = previewVm.name,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Black,
+                        color = RedBoxTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    RedBoxVmDesktopPreviewBanner(
+                        vmName = previewVm.name,
+                        isRunning = previewRunning,
+                        refreshTick = thumbnailRefreshTick,
+                        height = 176.dp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Hardware Summary", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                        Text(
+                            text = "${previewVm.architecture} • ${previewVm.machineType.uppercase()} • ${previewVm.cpuCores} (${previewVm.cpuModel})",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                        Text(
+                            text = "RAM: ${previewVm.ram} • Disk: ${previewVm.diskInterface} (${previewVm.diskCacheMode})",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                        Text(
+                            text = "Video: ${previewVm.displayAdapter} (${previewVm.graphicsEngine} v3.0) • Audio: ${previewVm.soundCard}",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                        if (previewVm.diskImageName.isNotBlank()) {
+                            Text(
+                                text = "Disk Image: ${previewVm.diskImageName}",
+                                fontSize = 11.sp,
+                                color = RedBoxCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (previewVm.notes.isNotBlank()) {
+                            Text(
+                                text = "Notes: ${previewVm.notes}",
+                                fontSize = 11.sp,
+                                color = RedBoxTextMuted,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = { onVMClick(activePreviewIdx) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (previewRunning) Color(0xFF0E7D46) else RedBoxCrimson
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (previewRunning) Icons.Filled.Computer else Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (previewRunning) "OPEN LIVE SESSION" else "OPEN VM DETAILS & BOOT",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
     }
 }
 

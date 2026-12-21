@@ -58,33 +58,57 @@ enum class RedBoxAiProvider(
     val badge: String,
     val description: String
 ) {
+    REDBOX_CLOUD(
+        id = "redbox_cloud",
+        displayName = "RedBox Cloud AI (Zero-Setup)",
+        badge = "CLOUD v3",
+        description = "Instant online Gemini, GPT, Llama & Mistral — no manual API key required!"
+    ),
     OFFLINE(
         id = "offline",
-        displayName = "Built-in RedBox AI",
+        displayName = "Built-in RedBox AI v3",
         badge = "OFFLINE AI",
         description = "Instant, free, works offline & inspects your VMs locally"
     ),
     GEMINI(
         id = "gemini",
-        displayName = "Google Gemini API",
-        badge = "GEMINI",
+        displayName = "Google Gemini API (Own Key)",
+        badge = "GEMINI BYOK",
         description = "Bring your own Gemini API key (Google AI Studio)"
     ),
     OPENAI_COMPAT(
         id = "openai",
-        displayName = "OpenAI-Compatible API",
-        badge = "CLOUD AI",
+        displayName = "OpenAI-Compatible API (Own Key)",
+        badge = "CUSTOM API",
         description = "Works with OpenAI, Groq, OpenRouter, DeepSeek, or Ollama"
     );
 
     companion object {
         fun fromId(id: String?): RedBoxAiProvider =
-            entries.firstOrNull { it.id == id } ?: OFFLINE
+            entries.firstOrNull { it.id == id } ?: REDBOX_CLOUD
+    }
+}
+
+enum class RedBoxCloudModel(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    GEMINI_FLASH("gemini", "Gemini", "Fast Google Gemini online model"),
+    OPENAI_MINI("openai", "GPT-4o", "Balanced general chat & troubleshooting"),
+    LLAMA_3("llama", "Llama 3", "Open-source Linux & QEMU specialist"),
+    MISTRAL("mistral", "Mistral", "Lightweight technical assistant");
+
+    companion object {
+        fun fromId(id: String?): RedBoxCloudModel =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: GEMINI_FLASH
     }
 }
 
 data class RedBoxAiSettings(
-    val provider: RedBoxAiProvider = RedBoxAiProvider.OFFLINE,
+    val provider: RedBoxAiProvider = RedBoxAiProvider.REDBOX_CLOUD,
+    val cloudModel: String = RedBoxCloudModel.GEMINI_FLASH.id,
+    val cloudProxyUrl: String = RedBoxAiEngine.DEFAULT_CLOUD_PROXY_URL,
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-2.5-flash",
     val openAiBaseUrl: String = "https://api.openai.com/v1",
@@ -128,7 +152,9 @@ object RedBoxAiPrefs {
     fun load(context: Context): RedBoxAiSettings {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return RedBoxAiSettings(
-            provider = RedBoxAiProvider.fromId(p.getString("provider", RedBoxAiProvider.OFFLINE.id)),
+            provider = RedBoxAiProvider.fromId(p.getString("provider", RedBoxAiProvider.REDBOX_CLOUD.id)),
+            cloudModel = p.getString("cloud_model", RedBoxCloudModel.GEMINI_FLASH.id).orEmpty().ifBlank { RedBoxCloudModel.GEMINI_FLASH.id },
+            cloudProxyUrl = p.getString("cloud_proxy_url", RedBoxAiEngine.DEFAULT_CLOUD_PROXY_URL).orEmpty().ifBlank { RedBoxAiEngine.DEFAULT_CLOUD_PROXY_URL },
             geminiApiKey = p.getString("gemini_api_key", "").orEmpty(),
             geminiModel = p.getString("gemini_model", "gemini-2.5-flash").orEmpty().ifBlank { "gemini-2.5-flash" },
             openAiBaseUrl = p.getString("openai_base_url", "https://api.openai.com/v1").orEmpty().ifBlank { "https://api.openai.com/v1" },
@@ -141,6 +167,8 @@ object RedBoxAiPrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString("provider", settings.provider.id)
+            .putString("cloud_model", settings.cloudModel.trim().ifBlank { RedBoxCloudModel.GEMINI_FLASH.id })
+            .putString("cloud_proxy_url", settings.cloudProxyUrl.trim().trimEnd('/').ifBlank { RedBoxAiEngine.DEFAULT_CLOUD_PROXY_URL })
             .putString("gemini_api_key", settings.geminiApiKey.trim())
             .putString("gemini_model", settings.geminiModel.trim().ifBlank { "gemini-2.5-flash" })
             .putString("openai_base_url", settings.openAiBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" })
@@ -151,19 +179,20 @@ object RedBoxAiPrefs {
 }
 
 /**
- * Built-in VM-aware offline RedBox AI engine + cloud prompt builder.
+ * Built-in VM-aware offline RedBox AI v3 engine + Zero-Setup Online Cloud client.
  * Pure Kotlin so it is fast, deterministic, privacy-safe, and unit-testable.
  */
 object RedBoxAiEngine {
+    const val DEFAULT_CLOUD_PROXY_URL = "https://text.pollinations.ai/openai"
 
     fun buildSystemContext(
         savedVMs: List<VMModel>,
         focusedVM: VMModel?,
         deviceSummary: String
     ): String = buildString {
-        appendLine("You are RedBox AI Assistant v2 inside RedBox PC Emulator v1.5.0 for Android (QEMU 11.1.1 x86/x86_64 with RGE v2.2 Adaptive Idle-Throttle NEON graphics engine).")
-        appendLine("Help the user configure virtual machines, boost QEMU TCG performance, install VirtIO drivers, troubleshoot boot/BSOD/crash/network/audio/input issues, and use RedBox v1.5.0 features concisely and accurately.")
-        appendLine("Key RedBox v1.5.0 features: RGE v2.2 Adaptive Idle-Throttle + Thermal Auto-Pacing, Custom EDID Display Resolution & VRAM (16/32/64 MB), VMware SVGA-II & QXL VGA, Playback-Only Intel HDA (hda-output) & VirtIO Sound, Turbo (No-Flush) Disk Cache, ISO-Only LiveCD Boot, BIOS Boot Menu, VirtIO Memory Balloon, Virtual USB Flash Drive, Retro CRT Scanlines / Amber / Green Display Filter, Quick & Custom Keyboard Macros, Upgraded FPS Sparkline + Device Temp + Uptime HUD, Marketplace 2.0 (1-tap Mount, 1-tap LiveCD VM, built-in ZIP ISO extractor, TinyCorePure64, SliTaz Core64, ReactOS 0.4.15 LiveCD), Device Readiness Lab, VM Notes & Favorites, Full .redbox-backup.json Backup & Restore, Direct Touch, SLIRP Port Forwarding, Two-Way Shared Folder.")
+        appendLine("You are RedBox AI Assistant v3 inside RedBox PC Emulator v2.0.0 Master Edition for Android (QEMU 11.1.1 x86/x86_64 with RGE v3.0 OpenGL ES 3.0 GPU engine).")
+        appendLine("Help the user configure virtual machines, boost QEMU TCG performance, use QCOW2 live snapshots, RGE v3.0 GPU shaders, NVMe/VirtIO drivers, troubleshoot boot/BSOD/crash/network/audio/input issues, and answer general tech questions concisely and accurately.")
+        appendLine("Key RedBox v2.0.0 Master Edition features: RGE v3.0 GPU Engine (EGL + OpenGL ES 3.0 dirty-rect upload + 6 live GLSL shaders: Bilinear, CAS Sharp, Pixel-Perfect, CRT Scanlines, Warm Amber, Retro Green + automatic NEON fallback), Live QCOW2 Snapshots (Save/Restore/Delete), Native QCOW2 v3 Sparse Disk Studio (~256 KB start), Live CD/DVD ISO Hot-Swap, NVMe PCIe SSD, Virtual Floppy Drive A:, Ensoniq ES1370 & USB Audio, VirtIO-9P Live Shared Folder, Sandbox Mode (-snapshot), Interactive QEMU Monitor Console, Live VM Desktop Thumbnails, Built-in Hardware H.264 MP4 Recorder, Host<->Guest Dropzone & Two-Way Clipboard Portal (http://10.0.2.2:8787), AirView Wi-Fi Live Stream, HDMI/USB-C External Monitor Desktop Mode, Picture-in-Picture (PiP), Physical Mouse Capture, Visual Gamepad Layout Editor, iOS Liquid Glass UI & Floating Pill Navigation Bar, Tablet Two-Pane Studio, and Zero-Setup Online RedBox AI v3.")
         if (deviceSummary.isNotBlank()) {
             appendLine("Host device: $deviceSummary")
         }
@@ -189,7 +218,7 @@ object RedBoxAiEngine {
      */
     fun auditVm(vm: VMModel): String {
         val nameLower = vm.name.lowercase(Locale.US)
-        val ramMb = vm.ram.filter { it.isDigit() }.toIntOrNull() ?: 1024
+        val ramMb = RedBoxMemoryGuard.parseRamMb(vm.ram, fallbackMb = 1024)
         val cores = vm.cpuCores.filter { it.isDigit() }.toIntOrNull() ?: 1
         val tcgMb = vm.tcgCache.substringBefore(" ").toIntOrNull() ?: 256
 
@@ -801,7 +830,58 @@ object RedBoxAiEngine {
         val targetVm = namedVm ?: focusedVM ?: savedVMs.firstOrNull()
 
         return when {
-            // 1. VM Audit / Inspect / Optimize my VM
+            // 0. QCOW2 / IMG / VHD / VDI Disk Creation & Import Tutorial (v2.0.0)
+            containsAny(
+                lower,
+                "qcow2", "qcow", ".img", "img ", " img", "vhd", "vdi", "import disk", "add disk",
+                "how to add", "how to import", "disk image", "disk tutorial", "create disk"
+            ) -> {
+                """
+                How to Add & Import QCOW2, IMG, VHD & VDI Disks in RedBox v2.0.0:
+
+                OPTION A — Create a Brand-New Blank Disk (Best for Clean OS Installs):
+                1. Open Create VM (or Edit VM) -> Storage tab.
+                2. Tap "Create Blank Disk (QCOW2 / Raw)" to open RedBox Disk Studio.
+                3. Pick QCOW2 v3 (Recommended!):
+                   • Starts at only ~256 KB on Android storage and grows dynamically up to 16–256 GB!
+                   • Unlocks Live VM Snapshots (Save/Restore anytime) and 16 MB L2 metadata cache.
+                4. Choose your size (e.g., 32 GB for Win 10/11, 16 GB for Win 7/Linux, 4 GB for Win XP) and tap Create — it attaches automatically!
+
+                OPTION B — Import an Existing .qcow2, .img, .raw, .vhd, or .vdi File:
+                1. Place your disk file in Android Downloads or any folder on internal storage (keep filenames ending in .qcow2, .img, .vhd, or .vdi so RedBox auto-detects the exact format!).
+                2. Open Create VM (Step 2: Storage) or Edit VM -> Storage.
+                3. Tap "Select Disk Image" and choose your .qcow2 / .img / .vhd / .vdi file from the Android file picker.
+                4. Match the Disk Interface to how the OS was originally installed:
+                   • Windows 10 / 11 -> NVMe (auto-sets Q35 PCIe) or AHCI
+                   • Windows 7 / Vista -> AHCI
+                   • Windows XP / 98 / DOS / ReactOS -> IDE (prevents BSOD 0x7B!)
+                   • Linux -> NVMe, VirtIO SCSI, or VirtIO Block
+                5. Set Boot Priority:
+                   • Pre-installed disk image -> "Hard Disk First"
+                   • Installing from an ISO -> attach your ISO under Primary ISO and choose "CD/DVD ISO First"
+
+                Pro Tips:
+                • Enable "Turbo (No-Flush)" Disk Cache during OS installation for 2x–4x faster setup!
+                • Want to test an imported QCOW2/IMG safely without modifying it? Turn ON "Sandbox Mode (-snapshot)"!
+                • You can also attach a second disk via "Shared Hard Drive" or "Virtual USB Flash Drive".
+                """.trimIndent()
+            }
+
+            // 1. RAM / GPU / NVMe / KVM troubleshooting (v2.0.0)
+            containsAny(lower, "nvme", "kvm", "task manager", "gpu", "2gb", "4gb", "ram showing", "ram fix") -> {
+                """
+                RedBox v2.0.0 — RAM, GPU, NVMe & KVM Guide:
+                • Full 4 GB+ Guest RAM: RedBox v2.0.0 fixed MemoryGuard clamping so 6–8 GB devices pass the full 4096 MB (4 GB) and 12 GB+ devices pass 8192 MB (8 GB) straight into Windows & Linux! (Note: 32-bit Windows caps at ~3.2 GB; use x86_64 Windows for 4 GB+.)
+                • Host RGE v3.0 GPU + Windows GPU Recognition:
+                  - On the host, RGE v3.0 runs native OpenGL ES 3.0/2.0 on your phone/tablet's Adreno/Mali GPU (check live HUD -> HOST GPU).
+                  - Inside Windows, Standard VGA uses Microsoft Basic Display Adapter (hidden by Windows Task Manager). Switch Display Adapter to "VirtIO VGA" or "VirtIO GPU (PCI)" and mount "VirtIO-Win Drivers ISO" from Market -> Drivers to install the Red Hat VirtIO GPU driver!
+                  - Enable "3D Acceleration (VirGL)" with VirtIO VGA / VirtIO GPU (PCI) for hardware-accelerated OpenGL ES 3D guests.
+                • NVMe SSD Detection: Selecting "NVMe" now automatically activates the Q35 PCIe chipset with compact 4-queue MSI-X so SeaBIOS, EDK2 UEFI, Windows 10/11 (stornvme.sys) & Linux detect NVMe out of the box!
+                • Optional KVM: Toggle "Enable KVM Acceleration" in Create/Edit VM — uses /dev/kvm automatically on supported x86_64 KVM hosts and safely falls back to Turbo TCG on standard ARM64 Android devices.
+                """.trimIndent()
+            }
+
+            // 2. VM Audit / Inspect / Optimize my VM
             containsAny(lower, "audit", "analy", "check my vm", "my vm", "my config", "diagnose", "review my", "inspect") -> {
                 if (targetVm != null) {
                     auditVm(targetVm)
@@ -967,13 +1047,12 @@ object RedBoxAiEngine {
             containsAny(lower, "info", "about", "version", "redbox", "qemu", "donate", "support", "theme", "light mode", "dark mode", "cloud", "api key", "gemini", "readiness", "device") -> {
                 val deviceLine = if (deviceSummary.isNotBlank()) "\n• Your Device: $deviceSummary" else ""
                 """
-                RedBox PC Emulator — Info & Features:
-                • Version: v1.5.0 (Final Major 1.x Milestone — AI v2, Marketplace 2.0 & RGE v2.2!)
-                • Engine: Native QEMU 11.1.1 (x86 / x86_64) + RGE v2.2 Adaptive Idle-Throttle NEON + Thermal Auto-Pacing
-                • New Hardware: Custom EDID Resolution & VRAM, VMware SVGA-II, QXL VGA, VirtIO Sound, Playback-Only HDA, Turbo (No-Flush) Disk Cache, ISO-Only LiveCD Boot, BIOS Boot Menu, VirtIO Balloon, Virtual USB Drive
-                • New Tools: RedBox AI v2 (1-Tap Auto-Optimize, AI VM Builder, Crash Doctor), Marketplace 2.0 (1-Tap Mount, ZIP ISO Extractor, TinyCorePure64, SliTaz, ReactOS), CRT Filter, Custom Macros, FPS Sparkline + Temp HUD, Device Readiness Lab, Full Backup & Restore
+                RedBox PC Emulator v2.0.0 — Master Edition:
+                • Engine: Native QEMU 11.1.1 (arm64-v8a) + RGE v3.0 GPU (OpenGL ES 3.0 dirty-rect upload + 6 live GLSL shaders)
+                • Core 2.0: Live QCOW2 Snapshots (Save/Restore/Delete), Native QCOW2 v3 Disk Studio (~256 KB start), Live CD/DVD ISO Hot-Swap, NVMe SSD, Virtual Floppy A:, Ensoniq ES1370, USB Audio, VirtIO-9P, Sandbox Mode (-snapshot), QEMU Monitor Console
+                • Pro Desktop & Media: Live VM Desktop Thumbnails, Built-in H.264 MP4 Recorder, Host↔Guest Dropzone & Clipboard Portal (http://10.0.2.2:8787), AirView Wi-Fi Stream, HDMI/USB-C External Monitor Desktop Mode, Picture-in-Picture (PiP), Physical Mouse Capture, Visual Gamepad Editor
+                • Experience: iOS-inspired Liquid Glass UI & Floating Pill Nav Bar, Tablet Two-Pane Studio, Zero-Setup Online RedBox AI v3 (Gemini / GPT / Llama / Mistral + Offline Fallback)
                 • Saved VMs on this device: ${savedVMs.size}$deviceLine
-                • Cloud AI Mode: Tap the sliders icon at the top right to optionally connect your own Google Gemini or OpenAI-compatible API key!
                 • Support Development: Settings -> Community -> PayPal (paypal.me/RimvydopLTU) or Discord & YouTube.
                 """.trimIndent()
             }
@@ -1033,10 +1112,40 @@ object RedBoxAiEngine {
         systemPrompt: String
     ): String {
         return when (settings.provider) {
+            RedBoxAiProvider.REDBOX_CLOUD -> queryRedBoxCloud(settings, history, systemPrompt)
             RedBoxAiProvider.GEMINI -> queryGemini(settings, history, systemPrompt)
             RedBoxAiProvider.OPENAI_COMPAT -> queryOpenAiCompatible(settings, history, systemPrompt)
             RedBoxAiProvider.OFFLINE -> throw IllegalStateException("Offline mode selected")
         }
+    }
+
+    /**
+     * Zero-setup online multi-model Cloud AI endpoint (supports Gemini, GPT-4o, Llama 3, Mistral
+     * with no manual API key required; also compatible with custom Cloudflare Worker proxy URLs).
+     */
+    private fun queryRedBoxCloud(
+        settings: RedBoxAiSettings,
+        history: List<RedBoxChatMessage>,
+        systemPrompt: String
+    ): String {
+        val proxyUrl = settings.cloudProxyUrl.trim().trimEnd('/').ifBlank { DEFAULT_CLOUD_PROXY_URL }
+        val chosenModel = RedBoxCloudModel.fromId(settings.cloudModel).id
+        val candidateModels = listOf(chosenModel, "openai").distinct()
+
+        var lastError: Exception? = null
+        for (modelId in candidateModels) {
+            try {
+                val delegated = settings.copy(
+                    openAiBaseUrl = proxyUrl,
+                    openAiApiKey = "",
+                    openAiModel = modelId
+                )
+                return queryOpenAiCompatible(delegated, history, systemPrompt)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("RedBox Cloud AI unreachable")
     }
 
     private fun queryGemini(
@@ -1114,7 +1223,11 @@ object RedBoxAiEngine {
         systemPrompt: String
     ): String {
         val baseUrl = settings.openAiBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
-        val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+        val endpoint = when {
+            baseUrl.endsWith("/chat/completions") -> baseUrl
+            baseUrl.contains("pollinations.ai") -> baseUrl
+            else -> "$baseUrl/chat/completions"
+        }
         val model = settings.openAiModel.trim().ifBlank { "gpt-4o-mini" }
 
         val messages = JSONArray().apply {
@@ -1249,11 +1362,13 @@ fun RedBoxAiAssistantScreen(
 
     val quickPrompts = remember(liveFocusedVm?.name, savedVMs.size) {
         buildList {
+            add("How to add & import QCOW2 / IMG")
             if (liveFocusedVm != null) {
                 add("Auto-optimize ${liveFocusedVm.name}")
             } else if (savedVMs.isNotEmpty()) {
                 add("Auto-optimize my VM")
             }
+            add("RAM, GPU, NVMe & KVM guide")
             add("Diagnose last run")
             add("Build a Linux VM")
             add("Build a Windows XP VM")
@@ -1321,16 +1436,21 @@ fun RedBoxAiAssistantScreen(
                             history = historySnapshot,
                             systemPrompt = systemPrompt
                         )
+                        val badgeLabel = if (activeSettings.provider == RedBoxAiProvider.REDBOX_CLOUD) {
+                            "RedBox AI v3 • ${RedBoxCloudModel.fromId(activeSettings.cloudModel).label} Cloud"
+                        } else {
+                            "RedBox AI v3 • ${activeSettings.provider.badge}"
+                        }
                         RedBoxAiRichReply(
                             text = cloud,
-                            sourceLabel = "RedBox AI v2 • ${activeSettings.provider.badge}",
+                            sourceLabel = badgeLabel,
                             fixProposal = localHelper.fixProposal,
                             vmBlueprint = localHelper.vmBlueprint
                         )
                     } catch (error: Exception) {
                         localHelper.copy(
-                            text = "(${activeSettings.provider.displayName} unavailable: ${error.message ?: "check API key / internet"} — showing Built-in Offline AI v2 answer)\n\n${localHelper.text}",
-                            sourceLabel = "RedBox AI v2 • Offline Fallback"
+                            text = "(Online Cloud AI unreachable right now — answered instantly via Built-in Offline RedBox AI v3)\n\n${localHelper.text}",
+                            sourceLabel = "RedBox AI v3 • Offline Fallback"
                         )
                     }
                 }
@@ -1392,7 +1512,7 @@ fun RedBoxAiAssistantScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "RedBox AI Assistant v2",
+                                text = "RedBox AI Assistant v3",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RedBoxTextPrimary,
@@ -1401,18 +1521,30 @@ fun RedBoxAiAssistantScreen(
                             )
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (settings.provider == RedBoxAiProvider.OFFLINE) {
+                                color = if (settings.provider == RedBoxAiProvider.REDBOX_CLOUD) {
+                                    RedBoxStatusOnline.copy(alpha = 0.18f)
+                                } else if (settings.provider == RedBoxAiProvider.OFFLINE) {
                                     RedBoxCyan.copy(alpha = 0.16f)
                                 } else {
                                     RedBoxCrimson.copy(alpha = 0.16f)
                                 }
                             ) {
                                 Text(
-                                    text = settings.provider.badge,
+                                    text = if (settings.provider == RedBoxAiProvider.REDBOX_CLOUD) {
+                                        "ONLINE • ${RedBoxCloudModel.fromId(settings.cloudModel).label.uppercase()}"
+                                    } else {
+                                        settings.provider.badge
+                                    },
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (settings.provider == RedBoxAiProvider.OFFLINE) RedBoxCyan else RedBoxCrimson
+                                    color = if (settings.provider == RedBoxAiProvider.REDBOX_CLOUD) {
+                                        RedBoxStatusOnline
+                                    } else if (settings.provider == RedBoxAiProvider.OFFLINE) {
+                                        RedBoxCyan
+                                    } else {
+                                        RedBoxCrimson
+                                    }
                                 )
                             }
                         }
@@ -1465,6 +1597,60 @@ fun RedBoxAiAssistantScreen(
                 .padding(innerPadding)
                 .imePadding()
         ) {
+            // v2.0.0 Zero-Setup 1-Tap Cloud Model & Offline Switcher Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RedBoxCloudModel.entries.forEach { model ->
+                    val active = settings.provider == RedBoxAiProvider.REDBOX_CLOUD && settings.cloudModel == model.id
+                    Surface(
+                        modifier = Modifier.clickable {
+                            val updated = settings.copy(
+                                provider = RedBoxAiProvider.REDBOX_CLOUD,
+                                cloudModel = model.id
+                            )
+                            settings = updated
+                            RedBoxAiPrefs.save(context, updated)
+                        },
+                        shape = RoundedCornerShape(99.dp),
+                        color = if (active) RedBoxCrimson else RedBoxCardBg,
+                        border = BorderStroke(1.dp, if (active) RedBoxCrimson else RedBoxCardBorder)
+                    ) {
+                        Text(
+                            text = "✦ ${model.label}",
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) Color.White else RedBoxTextPrimary
+                        )
+                    }
+                }
+                val offlineActive = settings.provider == RedBoxAiProvider.OFFLINE
+                Surface(
+                    modifier = Modifier.clickable {
+                        val updated = settings.copy(provider = RedBoxAiProvider.OFFLINE)
+                        settings = updated
+                        RedBoxAiPrefs.save(context, updated)
+                    },
+                    shape = RoundedCornerShape(99.dp),
+                    color = if (offlineActive) RedBoxCyan else RedBoxCardBg,
+                    border = BorderStroke(1.dp, if (offlineActive) RedBoxCyan else RedBoxCardBorder)
+                ) {
+                    Text(
+                        text = "⚡ Offline Local",
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        fontSize = 11.sp,
+                        fontWeight = if (offlineActive) FontWeight.Bold else FontWeight.Medium,
+                        color = if (offlineActive) Color.Black else RedBoxTextPrimary
+                    )
+                }
+            }
+
             // Focused VM context bar
             if (liveFocusedVm != null) {
                 Surface(
@@ -1865,6 +2051,8 @@ private fun RedBoxAiSettingsDialog(
     onSave: (RedBoxAiSettings) -> Unit
 ) {
     var provider by remember { mutableStateOf(current.provider) }
+    var cloudModel by remember { mutableStateOf(current.cloudModel) }
+    var cloudProxyUrl by remember { mutableStateOf(current.cloudProxyUrl) }
     var geminiKey by remember { mutableStateOf(current.geminiApiKey) }
     var geminiModel by remember { mutableStateOf(current.geminiModel) }
     var openAiUrl by remember { mutableStateOf(current.openAiBaseUrl) }
@@ -1936,6 +2124,40 @@ private fun RedBoxAiSettingsDialog(
                     }
                 }
 
+                if (provider == RedBoxAiProvider.REDBOX_CLOUD) {
+                    Text("Cloud Model (Zero Manual API Key)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        RedBoxCloudModel.entries.forEach { m ->
+                            val sel = cloudModel == m.id
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { cloudModel = m.id },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) RedBoxCyan else RedBoxSurfaceElevated,
+                                border = BorderStroke(1.dp, if (sel) RedBoxCyan else RedBoxCardBorder)
+                            ) {
+                                Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                    Text(m.label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (sel) Color.Black else RedBoxTextPrimary)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = cloudProxyUrl,
+                        onValueChange = { cloudProxyUrl = it },
+                        label = { Text("Cloud Proxy URL (Optional Custom Worker)") },
+                        placeholder = { Text(RedBoxAiEngine.DEFAULT_CLOUD_PROXY_URL) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Works out of the box with zero API key setup and automatically falls back to Offline RedBox AI v3 when offline.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 if (provider == RedBoxAiProvider.GEMINI) {
                     OutlinedTextField(
                         value = geminiKey,
@@ -1982,7 +2204,7 @@ private fun RedBoxAiSettingsDialog(
                     )
                 }
 
-                if (provider != RedBoxAiProvider.OFFLINE) {
+                if (provider == RedBoxAiProvider.GEMINI || provider == RedBoxAiProvider.OPENAI_COMPAT) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = showKeys, onCheckedChange = { showKeys = it })
                         Text("Show API key", fontSize = 12.sp)
@@ -2001,6 +2223,8 @@ private fun RedBoxAiSettingsDialog(
                     onSave(
                         RedBoxAiSettings(
                             provider = provider,
+                            cloudModel = cloudModel,
+                            cloudProxyUrl = cloudProxyUrl,
                             geminiApiKey = geminiKey,
                             geminiModel = geminiModel,
                             openAiBaseUrl = openAiUrl,

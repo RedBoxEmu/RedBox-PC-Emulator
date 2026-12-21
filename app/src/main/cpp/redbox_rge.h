@@ -50,6 +50,21 @@ void redbox_rge_kick_on_input(void);
 // disarms RGE's QEMU refresh timer without cross-thread timerlist races.
 void redbox_rge_disarm_timer_on_mainloop(void);
 
+// v2.0.0 RGE v3.0 GPU Engine controls & live GPU telemetry
+// Shader modes:
+//   0 = Standard GPU Bilinear
+//   1 = CAS Crisp Sharpen
+//   2 = Pixel-Perfect Nearest (Retro)
+//   3 = CRT Scanlines + Vignette
+//   4 = Warm Amber CRT
+//   5 = Retro Green Phosphor CRT
+void redbox_rge_set_shader_mode(int mode);
+int redbox_rge_get_shader_mode(void);
+void redbox_rge_set_gpu_enabled(bool enabled);
+bool redbox_rge_is_gpu_active(void);
+void redbox_rge_get_renderer_name(char* out_buf, size_t buf_size);
+uint64_t redbox_rge_get_gpu_swap_count(void);
+
 #ifdef __cplusplus
 }
 #endif

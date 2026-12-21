@@ -69,5 +69,12 @@ data class VMModel(
     val notes: String = "",                      // Per-VM user notes (keys, SSH commands, setup notes)
     val isFavorite: Boolean = false,             // Pin favorite VMs to top of Library
     val lastRunEpochMs: Long = 0L,               // Last boot timestamp (ms)
-    val totalRuntimeSeconds: Long = 0L           // Total accumulated VM runtime (seconds)
+    val totalRuntimeSeconds: Long = 0L,          // Total accumulated VM runtime (seconds)
+
+    // v2.0.0 Core Engine 2.0 Upgrades (backward-compatible defaults)
+    val floppyImage: String = "",                // Optional 1.44 MB floppy A: (.img/.ima/.flp)
+    val floppyImageName: String = "",            // Floppy image display name
+    val sandboxMode: Boolean = false,            // Ephemeral -snapshot boot (discards disk writes on exit)
+    val sharedFolderMode: String = "VVFAT",      // "VVFAT" (Windows/DOS) or "VirtIO-9P" (Linux live)
+    val enableKvm: Boolean = false               // Optional hardware KVM (/dev/kvm) with safe TCG fallback
 )

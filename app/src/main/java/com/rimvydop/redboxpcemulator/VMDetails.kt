@@ -24,10 +24,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rimvydop.redboxpcemulator.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,8 +41,10 @@ fun VMDetailsScreen(
     vm: VMModel,
     isRunning: Boolean,
     qemuRuntimeStatus: String,
+    thumbnailRefreshTick: Int = 0,
     onEditVM: () -> Unit,
     onStartVM: () -> Unit,
+    onStartSandboxVM: () -> Unit = {},
     onStopVM: () -> Unit,
     onReturnToVM: () -> Unit,
     onDuplicateVM: () -> Unit,
@@ -54,8 +59,14 @@ fun VMDetailsScreen(
     onDeleteVM: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var showNotesDialog by remember { mutableStateOf(false) }
     var draftNotes by remember(vm.notes) { mutableStateOf(vm.notes) }
+    val diskInspection by produceState<RedBoxDiskInspection?>(initialValue = null, key1 = vm.diskImage) {
+        value = if (vm.diskImage.isBlank()) null else withContext(Dispatchers.IO) {
+            RedBoxDiskStudio.inspectDiskUri(context, vm.diskImage, vm.diskImageName)
+        }
+    }
 
     if (showNotesDialog) {
         AlertDialog(
@@ -187,6 +198,12 @@ fun VMDetailsScreen(
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            RedBoxVmDesktopPreviewBanner(
+                vmName = vm.name,
+                isRunning = isRunning,
+                refreshTick = thumbnailRefreshTick,
+                height = 156.dp
+            )
             // ================================================================
             // 1. HERO VM PROFILE CARD
             // ================================================================
@@ -305,6 +322,21 @@ fun VMDetailsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    val inspected = diskInspection
+                    if (inspected != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val snapBadge = if (inspected.supportsSnapshots) {
+                            "QCOW2 v${inspected.qcow2Version} • ${inspected.snapshotCount} snapshot(s)"
+                        } else {
+                            "${inspected.format.label} (no snapshots)"
+                        }
+                        Text(
+                            text = "Disk: $snapBadge • Virtual ${inspected.virtualSizeLabel} (Used ${inspected.actualSizeLabel})",
+                            color = if (inspected.supportsSnapshots) RedBoxStatusOnline else RedBoxTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(18.dp))
 
@@ -348,7 +380,31 @@ fun VMDetailsScreen(
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Start VM", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(
+                                if (vm.sandboxMode) "Start VM (Sandbox)" else "Start VM",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                        if (!vm.sandboxMode && vm.diskImage.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onStartSandboxVM,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.5f))
+                            ) {
+                                Icon(Icons.Default.Shield, contentDescription = null, tint = RedBoxCyan, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Boot in Sandbox Mode (Discard Changes)",
+                                    color = RedBoxCyan,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -440,13 +496,20 @@ fun VMDetailsScreen(
                     VMDetailRow(
                         icon = Icons.Default.Speed,
                         title = "Graphics Engine",
-                        value = if (vm.graphicsEngine == "RGE") "RGE v2.2 (Adaptive Idle-Throttle NEON)" else "SDL (Legacy)"
+                        value = if (vm.graphicsEngine == "RGE") "RGE v3.0 GPU (OpenGL ES 3.0 + NEON)" else "SDL (Legacy)"
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    val isVirtioDisplay = vm.displayAdapter == "VirtIO VGA" || vm.displayAdapter == "VirtIO GPU (PCI)"
                     VMDetailRow(
                         icon = Icons.Default.Tune,
                         title = "3D Acceleration",
-                        value = if (vm.displayAdapter == "VirtIO VGA" && vm.threeDAcceleration) "Enabled (VirGL)" else "Disabled"
+                        value = if (isVirtioDisplay && vm.threeDAcceleration) "Enabled (VirGL OpenGL ES)" else "Disabled"
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = RedBoxCardBorder)
+                    VMDetailRow(
+                        icon = Icons.Default.Memory,
+                        title = "CPU Acceleration",
+                        value = if (vm.enableKvm) "KVM (Optional) + Turbo TCG Fallback" else "QEMU 11.1 Turbo TCG"
                     )
                 }
             }

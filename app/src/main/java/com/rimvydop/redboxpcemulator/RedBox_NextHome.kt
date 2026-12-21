@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.List
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,13 +38,95 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rimvydop.redboxpcemulator.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Shared v2.0.0 OOM-safe Live / Last-Session VM Desktop Preview Thumbnail Banner.
+ * Decodes bounded <=384px JPEG strictly on Dispatchers.IO and gracefully hides if no capture exists yet.
+ */
+@Composable
+fun RedBoxVmDesktopPreviewBanner(
+    vmName: String,
+    isRunning: Boolean,
+    refreshTick: Int = 0,
+    height: Dp = 132.dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = vmName,
+        key2 = refreshTick,
+        key3 = isRunning
+    ) {
+        value = withContext(Dispatchers.IO) {
+            RedBoxThumbnailStore.loadThumbnailBitmap(context, vmName)?.asImageBitmap()
+        }
+    }
+
+    val bmp = previewBitmap ?: return
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black)
+            .border(
+                1.dp,
+                if (isRunning) RedBoxStatusOnline.copy(alpha = 0.55f) else RedBoxCardBorder,
+                RoundedCornerShape(16.dp)
+            )
+    ) {
+        Image(
+            bitmap = bmp,
+            contentDescription = "$vmName desktop preview",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0x88080A10)
+                        )
+                    )
+                )
+        )
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = if (isRunning) Color(0xCC0E7D46) else Color(0xBF0E121B),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+        ) {
+            Text(
+                text = if (isRunning) "● LIVE DESKTOP" else "LAST SESSION",
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp,
+                color = Color.White
+            )
+        }
+    }
+}
 
 @Composable
 fun RedBoxNextHome(
@@ -50,13 +134,21 @@ fun RedBoxNextHome(
     createdVM: VMModel?,
     isRunning: Boolean,
     qemuStatus: String,
+    thumbnailRefreshTick: Int = 0,
+    rgeLiveFps: Int = 0,
+    rgeGpuActive: Boolean = false,
+    rgeGpuName: String = "",
+    portalPort: Int = RedBoxPortalHttpHelper.DEFAULT_PORT,
     readinessReport: DeviceReadinessReport? = null,
     onOpenReadinessLab: () -> Unit = {},
+    onOpenNewsHub: () -> Unit = {},
+    onOpenCompatibilityDb: () -> Unit = {},
     onCreateVM: () -> Unit,
     onVMClick: () -> Unit,
     onVmsClick: () -> Unit,
     onQuickAccess: (String) -> Unit
 ) {
+    val isTabletStudio = rememberIsTabletTwoPane()
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
 
@@ -72,12 +164,18 @@ fun RedBoxNextHome(
         label = "pulseAlpha"
     )
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(RedBoxBackground)
+            .background(RedBoxBackground),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = if (isTabletStudio) 1040.dp else 720.dp)
+            .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = if (isTabletStudio) 28.dp else 20.dp, vertical = 12.dp)
     ) {
         // ====================================================================
         // 1. TOP BAR / BRAND HEADER
@@ -129,7 +227,7 @@ fun RedBoxNextHome(
                         border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.35f))
                     ) {
                         Text(
-                            text = "v1.5.0",
+                            text = "v2.0.0",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -139,7 +237,7 @@ fun RedBoxNextHome(
                     }
                 }
                 Text(
-                    text = "QEMU 11.1.1 • RGE v2.2 TURBO ENGINE",
+                    text = "QEMU 11.1.1 • RGE v3.0 GPU ENGINE",
                     fontSize = 9.sp,
                     color = RedBoxTextSecondary,
                     letterSpacing = 1.2.sp,
@@ -334,15 +432,22 @@ fun RedBoxNextHome(
                     Spacer(Modifier.height(18.dp))
 
                     // Spec chips row
-                    if (hasVM) {
+                    if (createdVM != null) {
+                        RedBoxVmDesktopPreviewBanner(
+                            vmName = createdVM.name,
+                            isRunning = isRunning,
+                            refreshTick = thumbnailRefreshTick,
+                            height = 148.dp,
+                            modifier = Modifier.padding(bottom = 14.dp)
+                        )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            SpecBadge(label = createdVM?.ram ?: "1024 MB", icon = Icons.Filled.Memory)
-                            SpecBadge(label = "${createdVM?.cpuCores ?: 1} Core", icon = Icons.Filled.Tune)
-                            SpecBadge(label = createdVM?.diskInterface ?: "AHCI", icon = Icons.Filled.Storage)
-                            SpecBadge(label = createdVM?.displayAdapter ?: "VGA", icon = Icons.Filled.Computer)
+                            SpecBadge(label = createdVM.ram, icon = Icons.Filled.Memory)
+                            SpecBadge(label = "${createdVM.cpuCores} Core", icon = Icons.Filled.Tune)
+                            SpecBadge(label = createdVM.diskInterface, icon = Icons.Filled.Storage)
+                            SpecBadge(label = createdVM.displayAdapter, icon = Icons.Filled.Computer)
                         }
                         Spacer(Modifier.height(20.dp))
                     }
@@ -389,7 +494,20 @@ fun RedBoxNextHome(
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(18.dp))
+
+        // v2.0.0 Liquid Glass Live Telemetry Deck
+        RedBoxTelemetryDeck(
+            isRunning = isRunning,
+            rgeLiveFps = rgeLiveFps,
+            rgeGpuActive = rgeGpuActive,
+            rgeGpuName = rgeGpuName,
+            portalPort = portalPort,
+            readinessReport = readinessReport,
+            onOpenReadinessLab = onOpenReadinessLab
+        )
+
+        Spacer(Modifier.height(22.dp))
 
         // ====================================================================
         // 4. HARDWARE TELEMETRY CARDS (3-COLUMN SPEC TILES)
@@ -590,6 +708,30 @@ fun RedBoxNextHome(
             )
         }
 
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ActionTile(
+                title = "News & NativeBox",
+                subtitle = "Updates & partner spotlight",
+                icon = Icons.Filled.Campaign,
+                accent = RedBoxCyan,
+                modifier = Modifier.weight(1f),
+                onClick = onOpenNewsHub
+            )
+            ActionTile(
+                title = "Compatibility (RCD)",
+                subtitle = "Verified OS & game profiles",
+                icon = Icons.Filled.Verified,
+                accent = RedBoxStatusOnline,
+                modifier = Modifier.weight(1f),
+                onClick = onOpenCompatibilityDb
+            )
+        }
+
         Spacer(Modifier.height(24.dp))
 
         // ====================================================================
@@ -651,7 +793,8 @@ fun RedBoxNextHome(
             }
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(92.dp))
+    }
     }
 }
 

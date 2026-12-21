@@ -10,17 +10,22 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.animation.core.animateDpAsState
+import android.view.InputDevice
 import android.view.KeyEvent
 import java.net.HttpURLConnection
 import java.net.URL
 import androidx.compose.material3.Icon
+import android.app.PictureInPictureParams
 import android.net.Uri
 import android.content.Intent
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.res.Configuration
+import android.util.Rational
+import android.view.SurfaceView
 import android.provider.OpenableColumns
 import android.os.Bundle
 import android.os.Handler
@@ -62,6 +67,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,9 +80,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +95,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -140,6 +149,11 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import com.rimvydop.redboxpcemulator.advertising.AdConfig
+import com.rimvydop.redboxpcemulator.advertising.AdMobManager
+import com.rimvydop.redboxpcemulator.download.RedBoxDownloadManager
+import com.rimvydop.redboxpcemulator.download.RedBoxDownloadManagerDialog
+import com.rimvydop.redboxpcemulator.marketplace.MarketplaceAdCoordinator
 import com.rimvydop.redboxpcemulator.ui.theme.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -191,7 +205,7 @@ internal object RedBoxSupportLog {
         val estimatedBody = entries.sumOf { it.length + 1 }.coerceAtMost(MAX_REPORT_CHARS)
         return buildString(estimatedBody + 320) {
             appendLine("RedBox PC Emulator Support Log")
-            appendLine("App version: 1.5.1")
+            appendLine("App version: 2.0.0")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
@@ -276,6 +290,12 @@ internal object RedBoxVmJsonCodec {
             put("isFavorite", vm.isFavorite)
             put("lastRunEpochMs", vm.lastRunEpochMs)
             put("totalRuntimeSeconds", vm.totalRuntimeSeconds)
+            // v2.0.0 fields
+            put("floppyImage", vm.floppyImage)
+            put("floppyImageName", vm.floppyImageName)
+            put("sandboxMode", vm.sandboxMode)
+            put("sharedFolderMode", vm.sharedFolderMode)
+            put("enableKvm", vm.enableKvm)
         }
 
     fun toExportJson(vm: VMModel): JSONObject =
@@ -287,10 +307,11 @@ internal object RedBoxVmJsonCodec {
                 isoImage = if (vm.isoImage.startsWith("content://")) "" else vm.isoImage,
                 driverIsoImage = if (vm.driverIsoImage.startsWith("content://")) "" else vm.driverIsoImage,
                 sharedDiskImage = if (vm.sharedDiskImage.startsWith("content://")) "" else vm.sharedDiskImage,
-                usbDriveImage = if (vm.usbDriveImage.startsWith("content://")) "" else vm.usbDriveImage
+                usbDriveImage = if (vm.usbDriveImage.startsWith("content://")) "" else vm.usbDriveImage,
+                floppyImage = if (vm.floppyImage.startsWith("content://")) "" else vm.floppyImage
             )
         ).apply {
-            put("redboxConfigVersion", "1.5.1")
+            put("redboxConfigVersion", "2.0.0")
         }
 
     fun fromJson(json: JSONObject): VMModel =
@@ -347,7 +368,12 @@ internal object RedBoxVmJsonCodec {
             notes = json.optString("notes", "").take(RedBoxSafeIo.MAX_VM_NOTES_CHARS),
             isFavorite = json.optBoolean("isFavorite", false),
             lastRunEpochMs = json.optLong("lastRunEpochMs", 0L),
-            totalRuntimeSeconds = json.optLong("totalRuntimeSeconds", 0L)
+            totalRuntimeSeconds = json.optLong("totalRuntimeSeconds", 0L),
+            floppyImage = json.optString("floppyImage", ""),
+            floppyImageName = json.optString("floppyImageName", ""),
+            sandboxMode = json.optBoolean("sandboxMode", false),
+            sharedFolderMode = json.optString("sharedFolderMode", "VVFAT"),
+            enableKvm = json.optBoolean("enableKvm", false)
         )
 }
 
@@ -367,12 +393,42 @@ class MainActivity : SDLActivity() {
      */
     private var qemuSessionEndedCallback: ((String) -> Unit)? = null
 
-    // v1.4.0 / v1.5.0: Real RGE v2.2 guest & thermal telemetry pushed from :qemu process
+    // v1.4.0 / v1.5.0 / v2.0.0: Real RGE v3.0 GPU, actual QEMU RAM/TCG & thermal telemetry pushed from :qemu
     private var liveRgeFps by mutableIntStateOf(0)
     private var liveRgeGuestWidth by mutableIntStateOf(0)
     private var liveRgeGuestHeight by mutableIntStateOf(0)
+    private var liveRgeGpuActive by mutableStateOf(false)
+    private var liveRgeGpuName by mutableStateOf("")
+    private var liveRgeGpuSwapCount by mutableStateOf(0L)
+    private var liveEffectiveRamMb by mutableIntStateOf(0)
+    private var liveEffectiveTcgMb by mutableIntStateOf(0)
+    private var liveBelow4gMb by mutableIntStateOf(0)
+    private var liveAbove4gMb by mutableIntStateOf(0)
+    private var liveRamClamped by mutableStateOf(false)
     private var liveBatteryTempTenths by mutableIntStateOf(0)
     private var liveThermalStatus by mutableIntStateOf(0)
+    private var liveThumbnailRefreshTick by mutableIntStateOf(0)
+
+    // v2.0.0 Milestone 1: Live QMP power, snapshot & monitor state pushed from :qemu
+    var liveVmPaused by mutableStateOf(false)
+        private set
+    var liveSnapshots by mutableStateOf<List<VmSnapshotEntry>>(emptyList())
+        private set
+    var liveSnapshotsMessage by mutableStateOf("")
+        private set
+    var liveMonitorOutput by mutableStateOf(
+        "RedBox v2.0 QEMU Monitor (HMP) Ready.\nTry: info status, info snapshots, info block, info network"
+    )
+        private set
+    private var liveSessionSandboxActive by mutableStateOf(false)
+
+    // v2.0.0 Milestone 3 & 4: Host<->Guest Portal, AirView, PiP & External Monitor state
+    private var redBoxPortalServer: RedBoxPortalServer? = null
+    private var externalDisplayPresentation: RedBoxExternalDisplayPresentation? = null
+    private var livePortalPort by mutableIntStateOf(RedBoxPortalHttpHelper.DEFAULT_PORT)
+    private var liveInPipMode by mutableStateOf(false)
+    private var liveExternalDisplayActive by mutableStateOf(false)
+    private var liveAirViewActive by mutableStateOf(false)
 
     private val qemuReplyHandler =
         object : Handler(Looper.getMainLooper()) {
@@ -398,20 +454,100 @@ class MainActivity : SDLActivity() {
                     }
 
                     QemuIpc.MSG_RGE_TELEMETRY -> {
-                        liveRgeFps = message.data.getInt(QemuIpc.KEY_RGE_LIVE_FPS, 0)
-                        liveRgeGuestWidth = message.data.getInt(QemuIpc.KEY_RGE_GUEST_WIDTH, 0)
-                        liveRgeGuestHeight = message.data.getInt(QemuIpc.KEY_RGE_GUEST_HEIGHT, 0)
-                        liveBatteryTempTenths = message.data.getInt(QemuIpc.KEY_BATTERY_TEMP_TENTHS, 0)
-                        liveThermalStatus = message.data.getInt(QemuIpc.KEY_THERMAL_STATUS, 0)
+                        if (message.data.containsKey(QemuIpc.KEY_RGE_LIVE_FPS)) {
+                            liveRgeFps = message.data.getInt(QemuIpc.KEY_RGE_LIVE_FPS, 0)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_RGE_GUEST_WIDTH)) {
+                            liveRgeGuestWidth = message.data.getInt(QemuIpc.KEY_RGE_GUEST_WIDTH, 0)
+                            liveRgeGuestHeight = message.data.getInt(QemuIpc.KEY_RGE_GUEST_HEIGHT, 0)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_RGE_GPU_ACTIVE)) {
+                            liveRgeGpuActive = message.data.getBoolean(QemuIpc.KEY_RGE_GPU_ACTIVE, false)
+                            liveRgeGpuName = message.data.getString(QemuIpc.KEY_RGE_GPU_NAME, "").orEmpty()
+                            liveRgeGpuSwapCount = message.data.getLong(QemuIpc.KEY_RGE_GPU_SWAP_COUNT, 0L)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_EFFECTIVE_RAM_MB)) {
+                            liveEffectiveRamMb = message.data.getInt(QemuIpc.KEY_EFFECTIVE_RAM_MB, 0)
+                            liveRamClamped = message.data.getBoolean(QemuIpc.KEY_RAM_CLAMPED, false)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_EFFECTIVE_TCG_MB)) {
+                            liveEffectiveTcgMb = message.data.getInt(QemuIpc.KEY_EFFECTIVE_TCG_MB, 0)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_BELOW_4G_MB)) {
+                            liveBelow4gMb = message.data.getInt(QemuIpc.KEY_BELOW_4G_MB, 0)
+                            liveAbove4gMb = message.data.getInt(QemuIpc.KEY_ABOVE_4G_MB, 0)
+                        }
+                        if (message.data.containsKey(QemuIpc.KEY_BATTERY_TEMP_TENTHS)) {
+                            liveBatteryTempTenths = message.data.getInt(QemuIpc.KEY_BATTERY_TEMP_TENTHS, 0)
+                            liveThermalStatus = message.data.getInt(QemuIpc.KEY_THERMAL_STATUS, 0)
+                        }
+                        val diagNote = message.data.getString(QemuIpc.KEY_DIAGNOSTIC_NOTE, "").orEmpty()
+                        if (diagNote.isNotBlank()) {
+                            RedBoxSupportLog.add(diagNote)
+                        }
+                    }
+
+                    QemuIpc.MSG_VM_PAUSED_STATE -> {
+                        liveVmPaused = message.data.getBoolean(QemuIpc.KEY_VM_IS_PAUSED, false)
+                    }
+
+                    QemuIpc.MSG_SNAPSHOT_LIST_RESULT -> {
+                        val ok = message.data.getBoolean(QemuIpc.KEY_QMP_OK, false)
+                        val encoded = message.data.getString(QemuIpc.KEY_SNAPSHOTS_ENCODED, "")
+                        val msg = message.data.getString(QemuIpc.KEY_QMP_OUTPUT, "")
+                        liveSnapshots = if (ok) RedBoxQmpProtocol.decodeSnapshotsFromIpc(encoded) else emptyList()
+                        liveSnapshotsMessage = if (ok && liveSnapshots.isEmpty()) {
+                            "No snapshots saved yet. Use a QCOW2 disk to save & restore VM states."
+                        } else if (!ok) {
+                            msg.ifBlank { "Snapshots unavailable" }
+                        } else {
+                            "${liveSnapshots.size} snapshot(s) ready"
+                        }
+                    }
+
+                    QemuIpc.MSG_QMP_RESULT -> {
+                        val action = message.data.getString(QemuIpc.KEY_QMP_ACTION, "")
+                        val ok = message.data.getBoolean(QemuIpc.KEY_QMP_OK, false)
+                        val output = message.data.getString(QemuIpc.KEY_QMP_OUTPUT, "")
+                        if (action == "monitor_cmd") {
+                            val header = if (ok) "" else "[Error] "
+                            liveMonitorOutput = (header + output.ifBlank { if (ok) "OK" else "Command failed" }).take(16_384)
+                        } else {
+                            if (action.startsWith("snapshot_")) {
+                                liveSnapshotsMessage = output.ifBlank { if (ok) "Done" else "Snapshot action failed" }
+                            }
+                            Toast.makeText(
+                                this@MainActivity,
+                                output.ifBlank { if (ok) "Done" else "Action failed" }.take(160),
+                                if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        RedBoxSupportLog.add("QMP [$action] ok=$ok: ${output.take(180)}")
                     }
 
                     QemuIpc.MSG_VM_STOPPED -> {
                         qemuProcessActive.set(false)
+                        AdMobManager.setVmSessionActive(false)
                         liveRgeFps = 0
                         liveRgeGuestWidth = 0
                         liveRgeGuestHeight = 0
+                        liveRgeGpuActive = false
+                        liveRgeGpuName = ""
+                        liveRgeGpuSwapCount = 0L
+                        liveEffectiveRamMb = 0
+                        liveEffectiveTcgMb = 0
+                        liveBelow4gMb = 0
+                        liveAbove4gMb = 0
+                        liveRamClamped = false
                         liveBatteryTempTenths = 0
                         liveThermalStatus = 0
+                        liveVmPaused = false
+                        liveSessionSandboxActive = false
+                        liveSnapshots = emptyList()
+                        liveSnapshotsMessage = ""
+                        liveThumbnailRefreshTick++
+                        setAirViewStreaming(false)
+                        dismissExternalDisplay()
 
                         val callback = qemuSessionEndedCallback
                         qemuSessionEndedCallback = null
@@ -425,11 +561,27 @@ class MainActivity : SDLActivity() {
 
                     QemuIpc.MSG_VM_ERROR -> {
                         qemuProcessActive.set(false)
+                        AdMobManager.setVmSessionActive(false)
                         liveRgeFps = 0
                         liveRgeGuestWidth = 0
                         liveRgeGuestHeight = 0
+                        liveRgeGpuActive = false
+                        liveRgeGpuName = ""
+                        liveRgeGpuSwapCount = 0L
+                        liveEffectiveRamMb = 0
+                        liveEffectiveTcgMb = 0
+                        liveBelow4gMb = 0
+                        liveAbove4gMb = 0
+                        liveRamClamped = false
                         liveBatteryTempTenths = 0
                         liveThermalStatus = 0
+                        liveVmPaused = false
+                        liveSessionSandboxActive = false
+                        liveSnapshots = emptyList()
+                        liveSnapshotsMessage = ""
+                        liveThumbnailRefreshTick++
+                        setAirViewStreaming(false)
+                        dismissExternalDisplay()
 
                         val callback = qemuSessionEndedCallback
                         qemuSessionEndedCallback = null
@@ -737,22 +889,235 @@ class MainActivity : SDLActivity() {
         }
     }
 
-    fun moveRedBoxMouse(
-        deltaX: Float,
-        deltaY: Float
+    /**
+     * v2.0.0 Milestone 2: Live-switch RGE v3.0 OpenGL ES 3.0 fragment shader mode (0..5).
+     */
+    fun setRgeShaderMode(shaderModeId: Int) {
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuServiceBound || serviceMessenger == null) return
+        try {
+            val message = Message.obtain(null, QemuIpc.MSG_SET_RGE_SHADER).apply {
+                data = Bundle().apply {
+                    putInt(QemuIpc.KEY_RGE_SHADER_MODE, shaderModeId)
+                }
+            }
+            serviceMessenger.send(message)
+        } catch (error: RemoteException) {
+            Log.e("RedBoxQemuIPC", "Failed to send RGE shader mode to :qemu process", error)
+        }
+    }
+
+    /**
+     * v2.0.0 Milestone 2: Live-toggle RGE v3.0 GPU hardware mode vs NEON CPU fallback.
+     */
+    fun setRgeGpuEnabled(enabled: Boolean) {
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuServiceBound || serviceMessenger == null) return
+        try {
+            val message = Message.obtain(null, QemuIpc.MSG_SET_RGE_GPU_MODE).apply {
+                data = Bundle().apply {
+                    putBoolean(QemuIpc.KEY_RGE_GPU_ENABLED, enabled)
+                }
+            }
+            serviceMessenger.send(message)
+        } catch (error: RemoteException) {
+            Log.e("RedBoxQemuIPC", "Failed to toggle RGE GPU mode", error)
+        }
+    }
+
+    fun notifyThumbnailUpdated() {
+        liveThumbnailRefreshTick++
+    }
+
+    // =========================================================================
+    // v2.0.0 Milestone 3: Portal (10.0.2.2:8787), AirView, PiP & External Display
+    // =========================================================================
+    fun ensurePortalRunning(): Boolean {
+        val srv = redBoxPortalServer ?: RedBoxPortalServer(applicationContext).also {
+            redBoxPortalServer = it
+        }
+        val ok = srv.start(bindAllInterfaces = true)
+        if (ok) {
+            livePortalPort = srv.activePort
+        }
+        return ok
+    }
+
+    fun portalGuestUrl(): String =
+        redBoxPortalServer?.guestPortalUrl() ?: "http://10.0.2.2:$livePortalPort"
+
+    fun portalAirViewUrl(): String =
+        redBoxPortalServer?.airViewUrl() ?: "http://127.0.0.1:$livePortalPort/airview"
+
+    fun setAirViewStreaming(enabled: Boolean) {
+        if (enabled) ensurePortalRunning()
+        redBoxPortalServer?.setAirViewEnabled(enabled)
+        liveAirViewActive = enabled && (redBoxPortalServer?.isRunning == true)
+    }
+
+    fun attachPortalSurfaceView(surfaceView: SurfaceView?) {
+        redBoxPortalServer?.setActiveSurfaceView(surfaceView)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
     ) {
-        if (!qemuProcessActive.get()) {
-            return
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        liveInPipMode = isInPictureInPictureMode
+    }
+
+    fun enterVmPictureInPicture(): Boolean {
+        return try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (t: Throwable) {
+            Log.w("RedBoxPiP", "Picture-in-Picture failed: ${t.message}")
+            Toast.makeText(this, "Picture-in-Picture is not supported on this device", Toast.LENGTH_SHORT).show()
+            false
+        }
+    }
+
+    fun dismissExternalDisplay() {
+        val pres = externalDisplayPresentation
+        externalDisplayPresentation = null
+        liveExternalDisplayActive = false
+        if (pres != null) {
+            try { pres.dismiss() } catch (_: Throwable) {}
+        }
+    }
+
+    fun toggleExternalMonitorMode(): String {
+        if (liveExternalDisplayActive && externalDisplayPresentation != null) {
+            dismissExternalDisplay()
+            return "Returned VM display to phone/tablet screen"
+        }
+        val extDisplay = RedBoxExternalDisplayHelper.findExternalPresentationDisplay(this)
+            ?: return "No external HDMI/USB-C monitor detected. Connect a display or Wireless Display first."
+
+        return try {
+            val pres = RedBoxExternalDisplayPresentation(
+                outerContext = this,
+                display = extDisplay,
+                onSurfaceReady = { surface, w, h, hz ->
+                    setQemuDisplaySurface(surface, w, h, 0, hz)
+                },
+                onSurfaceCleared = {
+                    if (liveExternalDisplayActive) {
+                        setQemuDisplaySurface(null)
+                    }
+                }
+            )
+            pres.show()
+            externalDisplayPresentation = pres
+            liveExternalDisplayActive = true
+            RedBoxSupportLog.add("External Monitor Desktop Mode started on '${extDisplay.name}'")
+            "Projected VM desktop to ${extDisplay.name} — phone/tablet is now your trackpad!"
+        } catch (t: Throwable) {
+            dismissExternalDisplay()
+            "Could not project to external monitor: ${t.message ?: "unknown error"}"
+        }
+    }
+
+    // =========================================================================
+    // v2.0.0 Milestone 1: Live QMP Power, Snapshots, Hot-Swap & Monitor Helpers
+    // =========================================================================
+    private fun sendQmpIpc(what: Int, configure: Bundle.() -> Unit = {}): Boolean {
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuProcessActive.get() || !qemuServiceBound || serviceMessenger == null) {
+            return false
+        }
+        return try {
+            val message = Message.obtain(null, what).apply {
+                data = Bundle().apply(configure)
+                replyTo = qemuReplyMessenger
+            }
+            serviceMessenger.send(message)
+            true
+        } catch (error: RemoteException) {
+            Log.e("RedBoxQemuIPC", "Failed to send QMP IPC what=$what", error)
+            false
+        }
+    }
+
+    fun togglePauseRedBoxVm() {
+        val msgType = if (liveVmPaused) QemuIpc.MSG_VM_RESUME else QemuIpc.MSG_VM_PAUSE
+        sendQmpIpc(msgType)
+    }
+
+    fun sendAcpiPowerdownRedBoxVm(): Boolean = sendQmpIpc(QemuIpc.MSG_VM_ACPI_POWERDOWN)
+
+    fun hardResetRedBoxVm(): Boolean = sendQmpIpc(QemuIpc.MSG_VM_RESET)
+
+    fun requestVmSnapshots() {
+        liveSnapshotsMessage = "Loading QCOW2 snapshots..."
+        if (!sendQmpIpc(QemuIpc.MSG_SNAPSHOT_LIST)) {
+            liveSnapshotsMessage = "VM is not connected to QMP"
+        }
+    }
+
+    fun saveVmSnapshot(name: String) {
+        val safe = RedBoxQmpProtocol.sanitizeSnapshotTag(name)
+        liveSnapshotsMessage = "Saving snapshot '$safe'..."
+        sendQmpIpc(QemuIpc.MSG_SNAPSHOT_SAVE) {
+            putString(QemuIpc.KEY_SNAPSHOT_NAME, safe)
+        }
+    }
+
+    fun loadVmSnapshot(name: String) {
+        val safe = RedBoxQmpProtocol.sanitizeSnapshotTag(name)
+        liveSnapshotsMessage = "Restoring snapshot '$safe'..."
+        sendQmpIpc(QemuIpc.MSG_SNAPSHOT_LOAD) {
+            putString(QemuIpc.KEY_SNAPSHOT_NAME, safe)
+        }
+    }
+
+    fun deleteVmSnapshot(name: String) {
+        val safe = RedBoxQmpProtocol.sanitizeSnapshotTag(name)
+        liveSnapshotsMessage = "Deleting snapshot '$safe'..."
+        sendQmpIpc(QemuIpc.MSG_SNAPSHOT_DELETE) {
+            putString(QemuIpc.KEY_SNAPSHOT_NAME, safe)
+        }
+    }
+
+    fun hotSwapCdRomLive(deviceId: String, uriString: String): Boolean =
+        sendQmpIpc(QemuIpc.MSG_HOTSWAP_CDROM) {
+            putString(QemuIpc.KEY_HOTSWAP_DEVICE_ID, deviceId)
+            putString(QemuIpc.KEY_HOTSWAP_URI, uriString)
         }
 
-        // STEP 13C.4: make the virtual touchpad feel quicker.
-        // 1.5x means the guest cursor travels farther than the finger.
-        val touchpadSensitivity = 1.5f
+    fun ejectCdRomLive(deviceId: String): Boolean =
+        sendQmpIpc(QemuIpc.MSG_EJECT_CDROM) {
+            putString(QemuIpc.KEY_HOTSWAP_DEVICE_ID, deviceId)
+        }
 
-        val dx = (deltaX * touchpadSensitivity).toInt()
-        val dy = (deltaY * touchpadSensitivity).toInt()
+    fun runQemuMonitorCommand(commandLine: String) {
+        val trimmed = commandLine.trim()
+        if (trimmed.isEmpty()) return
+        liveMonitorOutput = "> $trimmed\nRunning..."
+        if (!sendQmpIpc(QemuIpc.MSG_MONITOR_CMD) {
+                putString(QemuIpc.KEY_MONITOR_CMD, trimmed)
+            }) {
+            liveMonitorOutput = "> $trimmed\n[Error] VM is not connected"
+        }
+    }
 
-        if (dx == 0 && dy == 0) {
+    @Volatile
+    var volumeKeysAsMouseButtons: Boolean = true
+
+    @Volatile
+    var pointerCaptureActive: Boolean = false
+
+    @Volatile
+    var onRequestReleasePointerCapture: (() -> Unit)? = null
+
+    fun moveRedBoxMouseRaw(
+        dx: Int,
+        dy: Int
+    ) {
+        if (!qemuProcessActive.get() || (dx == 0 && dy == 0)) {
             return
         }
 
@@ -762,24 +1127,72 @@ class MainActivity : SDLActivity() {
         }
 
         try {
-            val message =
-                Message.obtain(
-                    null,
-                    QemuIpc.MSG_MOUSE_MOVE
-                ).apply {
-                    data = Bundle().apply {
-                        putInt(QemuIpc.KEY_MOUSE_DX, dx)
-                        putInt(QemuIpc.KEY_MOUSE_DY, dy)
-                    }
+            val message = Message.obtain(null, QemuIpc.MSG_MOUSE_MOVE).apply {
+                data = Bundle().apply {
+                    putInt(QemuIpc.KEY_MOUSE_DX, dx)
+                    putInt(QemuIpc.KEY_MOUSE_DY, dy)
                 }
-
+            }
             serviceMessenger.send(message)
         } catch (error: RemoteException) {
-            Log.e(
-                "RedBoxQemuIPC",
-                "Failed to send mouse movement to :qemu process",
-                error
-            )
+            Log.e("RedBoxQemuIPC", "Failed to send raw mouse movement to :qemu process", error)
+        }
+    }
+
+    fun moveRedBoxMouse(
+        deltaX: Float,
+        deltaY: Float
+    ) {
+        if (!qemuProcessActive.get()) {
+            return
+        }
+
+        val touchpadSensitivity = 1.5f
+        val dx = (deltaX * touchpadSensitivity).toInt()
+        val dy = (deltaY * touchpadSensitivity).toInt()
+        moveRedBoxMouseRaw(dx, dy)
+    }
+
+    fun sendRedBoxMouseScroll(
+        verticalTicks: Int,
+        horizontalTicks: Int = 0
+    ) {
+        if (!qemuProcessActive.get()) return
+        if (verticalTicks != 0) {
+            val btn = if (verticalTicks > 0) QemuMouseButton.WHEEL_UP else QemuMouseButton.WHEEL_DOWN
+            repeat(kotlin.math.abs(verticalTicks).coerceAtMost(5)) {
+                sendRedBoxMouseButton(btn, true)
+                sendRedBoxMouseButton(btn, false)
+            }
+        }
+        if (horizontalTicks != 0) {
+            val btn = if (horizontalTicks > 0) QemuMouseButton.WHEEL_RIGHT else QemuMouseButton.WHEEL_LEFT
+            repeat(kotlin.math.abs(horizontalTicks).coerceAtMost(5)) {
+                sendRedBoxMouseButton(btn, true)
+                sendRedBoxMouseButton(btn, false)
+            }
+        }
+    }
+
+    fun doubleClickRedBoxMouse() {
+        clickRedBoxMouse()
+        mainHandler.postDelayed({ clickRedBoxMouse() }, 70L)
+    }
+
+    fun setRedBoxAudioVolume(volume: Float) {
+        val serviceMessenger = qemuServiceMessenger
+        if (!qemuProcessActive.get() || !qemuServiceBound || serviceMessenger == null) {
+            return
+        }
+        try {
+            val msg = Message.obtain(null, QemuIpc.MSG_SET_AUDIO_VOLUME).apply {
+                data = Bundle().apply {
+                    putFloat(QemuIpc.KEY_AUDIO_VOLUME, volume.coerceIn(0f, 1f))
+                }
+            }
+            serviceMessenger.send(msg)
+        } catch (error: RemoteException) {
+            Log.w("RedBoxQemuIPC", "Failed to send audio volume update", error)
         }
     }
 
@@ -993,12 +1406,36 @@ class MainActivity : SDLActivity() {
                     assets.list(assetPath) ?: emptyArray()
 
                 if (children.isEmpty()) {
+                    val lowerName = File(relativePath).name.lowercase(Locale.US)
+                    val isX86Asset = relativePath.isEmpty() ||
+                        relativePath.startsWith("keymaps/") ||
+                        (!lowerName.endsWith(".bz2") && (
+                            lowerName.startsWith("bios") ||
+                                lowerName == "edk2-x86_64-code.fd" ||
+                                lowerName == "edk2-i386-vars.fd" ||
+                                lowerName.startsWith("vgabios") ||
+                                lowerName.startsWith("efi-") ||
+                                lowerName.startsWith("pxe-") ||
+                                lowerName == "kvmvapic.bin" ||
+                                lowerName.startsWith("linuxboot") ||
+                                lowerName.startsWith("multiboot") ||
+                                lowerName == "pvh.bin" ||
+                                lowerName == "sgabios.bin" ||
+                                lowerName == "qboot.rom"
+                            ))
+                    if (!isX86Asset) return
+
                     val destination =
                         if (relativePath.isEmpty()) {
                             root
                         } else {
                             File(root, relativePath)
                         }
+
+                    // Preserve existing x86 firmware and never overwrite UEFI NVRAM files
+                    if (destination.exists() && destination.length() > 0L) {
+                        return
+                    }
 
                     destination.parentFile?.mkdirs()
 
@@ -1592,39 +2029,102 @@ class MainActivity : SDLActivity() {
                 KeyEvent.KEYCODE_BACKSLASH,
                 KeyEvent.KEYCODE_SEMICOLON,
                 KeyEvent.KEYCODE_APOSTROPHE,
-                KeyEvent.KEYCODE_SLASH
+                KeyEvent.KEYCODE_SLASH,
+                // v2.0.0 Milestone 3: Full physical USB/Bluetooth keyboard support
+                KeyEvent.KEYCODE_F1,
+                KeyEvent.KEYCODE_F2,
+                KeyEvent.KEYCODE_F3,
+                KeyEvent.KEYCODE_F4,
+                KeyEvent.KEYCODE_F5,
+                KeyEvent.KEYCODE_F6,
+                KeyEvent.KEYCODE_F7,
+                KeyEvent.KEYCODE_F8,
+                KeyEvent.KEYCODE_F9,
+                KeyEvent.KEYCODE_F10,
+                KeyEvent.KEYCODE_F11,
+                KeyEvent.KEYCODE_F12,
+                KeyEvent.KEYCODE_NUMPAD_0,
+                KeyEvent.KEYCODE_NUMPAD_1,
+                KeyEvent.KEYCODE_NUMPAD_2,
+                KeyEvent.KEYCODE_NUMPAD_3,
+                KeyEvent.KEYCODE_NUMPAD_4,
+                KeyEvent.KEYCODE_NUMPAD_5,
+                KeyEvent.KEYCODE_NUMPAD_6,
+                KeyEvent.KEYCODE_NUMPAD_7,
+                KeyEvent.KEYCODE_NUMPAD_8,
+                KeyEvent.KEYCODE_NUMPAD_9,
+                KeyEvent.KEYCODE_NUMPAD_ADD,
+                KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+                KeyEvent.KEYCODE_NUMPAD_MULTIPLY,
+                KeyEvent.KEYCODE_NUMPAD_DIVIDE,
+                KeyEvent.KEYCODE_NUMPAD_DOT,
+                KeyEvent.KEYCODE_NUMPAD_COMMA,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_EQUALS,
+                KeyEvent.KEYCODE_NUM_LOCK,
+                KeyEvent.KEYCODE_SYSRQ,
+                KeyEvent.KEYCODE_SCROLL_LOCK,
+                KeyEvent.KEYCODE_BREAK,
+                KeyEvent.KEYCODE_META_LEFT,
+                KeyEvent.KEYCODE_META_RIGHT,
+                KeyEvent.KEYCODE_MENU
             )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (redBoxVmScreenVisible && qemuProcessActive.get()) {
-            val qemuButton = when (event.keyCode) {
-                KeyEvent.KEYCODE_VOLUME_DOWN -> 0
-                KeyEvent.KEYCODE_VOLUME_UP -> 2
-                else -> -1
+            // Prevent physical OTG/Bluetooth mouse right-click from triggering Android Back navigation
+            if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                    event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
+            ) {
+                return true
             }
 
-            if (qemuButton != -1) {
-                when (event.action) {
-                    KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount == 0) {
+            // Fullscreen game cursor-lock escape hatch: Ctrl + Alt cleanly releases pointer capture
+            // while keeping single Esc key working inside games and Windows menus!
+            if (pointerCaptureActive &&
+                event.action == KeyEvent.ACTION_DOWN &&
+                event.isCtrlPressed &&
+                event.isAltPressed &&
+                (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+                    event.keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT)
+            ) {
+                onRequestReleasePointerCapture?.invoke()
+                return true
+            }
+
+            if (volumeKeysAsMouseButtons) {
+                val qemuButton = when (event.keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> 0
+                    KeyEvent.KEYCODE_VOLUME_UP -> 2
+                    else -> -1
+                }
+
+                if (qemuButton != -1) {
+                    when (event.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (event.repeatCount == 0) {
+                                sendRedBoxMouseButton(
+                                    qemuButton,
+                                    true
+                                )
+                            }
+                        }
+
+                        KeyEvent.ACTION_UP -> {
                             sendRedBoxMouseButton(
                                 qemuButton,
-                                true
+                                false
                             )
                         }
                     }
 
-                    KeyEvent.ACTION_UP -> {
-                        sendRedBoxMouseButton(
-                            qemuButton,
-                            false
-                        )
-                    }
+                    // Consume the volume key so Android volume does not change.
+                    return true
                 }
-
-                // Consume the volume key so Android volume does not change.
-                return true
             }
 
             if (isRedBoxKeyboardKey(event.keyCode)) {
@@ -1698,6 +2198,16 @@ class MainActivity : SDLActivity() {
         }
 
         bindFreshQemuService()
+        // Initialize persistent Turbo Download Manager state
+        RedBoxDownloadManager.ensureInitialized(this)
+        // Initialize UMP consent + Google Mobile Ads strictly on the main UI process
+        // (never inside :qemu) and exclusively for RedBox Marketplace placements.
+        AdMobManager.initializeWithConsent(this)
+        redBoxPortalServer = RedBoxPortalServer(applicationContext)
+        Thread({ ensurePortalRunning() }, "RedBoxPortalBoot").apply {
+            isDaemon = true
+            start()
+        }
 
         val nativeMessage = try {
             stringFromJNI()
@@ -1720,7 +2230,7 @@ class MainActivity : SDLActivity() {
             }
         }
         Log.d("RedBoxQEMU", qemuStatus)
-        RedBoxSupportLog.add("RedBox 1.5.1 started; native QEMU status: $qemuStatus")
+        RedBoxSupportLog.add("RedBox 2.0.0 started; native QEMU status: $qemuStatus")
 
         // Stage 5B: load/migrate first, then expose the complete VM library.
         loadSavedVM()
@@ -1733,8 +2243,26 @@ class MainActivity : SDLActivity() {
                 rgeLiveFps = liveRgeFps,
                 rgeGuestWidth = liveRgeGuestWidth,
                 rgeGuestHeight = liveRgeGuestHeight,
+                rgeGpuActive = liveRgeGpuActive,
+                rgeGpuName = liveRgeGpuName,
+                rgeGpuSwapCount = liveRgeGpuSwapCount,
+                effectiveRamMb = liveEffectiveRamMb,
+                effectiveTcgMb = liveEffectiveTcgMb,
+                below4gMb = liveBelow4gMb,
+                above4gMb = liveAbove4gMb,
+                ramClamped = liveRamClamped,
                 batteryTempTenths = liveBatteryTempTenths,
                 thermalStatus = liveThermalStatus,
+                thumbnailRefreshTick = liveThumbnailRefreshTick,
+                portalPort = livePortalPort,
+                isInPipMode = liveInPipMode,
+                isExternalDisplayActive = liveExternalDisplayActive,
+                isAirViewActive = liveAirViewActive,
+                isVmPaused = liveVmPaused,
+                isSandboxSession = liveSessionSandboxActive,
+                liveSnapshots = liveSnapshots,
+                liveSnapshotsMessage = liveSnapshotsMessage,
+                liveMonitorOutput = liveMonitorOutput,
                 onVMLibrarySaved = { vms ->
                     saveVMLibrary(vms)
 
@@ -1776,10 +2304,12 @@ class MainActivity : SDLActivity() {
                         return@startQemu
                     }
 
+                    // Immediately suppress all Marketplace ads & free cached ad memory before VM boot
+                    AdMobManager.setVmSessionActive(true)
                     qemuSessionEndedCallback = onResult
 
                     try {
-                        val ramMb = vm.ram.filter { it.isDigit() }.toIntOrNull() ?: 1024
+                        val ramMb = RedBoxMemoryGuard.parseRamMb(vm.ram, fallbackMb = 1024)
                         val cpuCores = vm.cpuCores.filter { it.isDigit() }.toIntOrNull() ?: 1
                         val tcgCacheMb = vm.tcgCache.substringBefore(" ").toIntOrNull() ?: 256
 
@@ -1790,8 +2320,22 @@ class MainActivity : SDLActivity() {
                         liveRgeFps = 0
                         liveRgeGuestWidth = 0
                         liveRgeGuestHeight = 0
+                        liveRgeGpuActive = false
+                        liveRgeGpuName = ""
+                        liveRgeGpuSwapCount = 0L
+                        liveEffectiveRamMb = 0
+                        liveEffectiveTcgMb = 0
+                        liveBelow4gMb = 0
+                        liveAbove4gMb = 0
+                        liveRamClamped = false
+                        liveVmPaused = false
+                        liveSessionSandboxActive = vm.sandboxMode
+                        liveSnapshots = emptyList()
+                        liveSnapshotsMessage = ""
+                        liveMonitorOutput = "RedBox v2.0 QEMU Monitor (HMP) Ready.\nTry: info status, info snapshots, info block, info network"
 
                         val data = Bundle().apply {
+                            putString(QemuIpc.KEY_ARCHITECTURE, vm.architecture)
                             putInt(QemuIpc.KEY_RAM_MB, ramMb)
                             putInt(QemuIpc.KEY_CPU_CORES, cpuCores)
                             putString("disk_uri", vm.diskImage)
@@ -1808,7 +2352,10 @@ class MainActivity : SDLActivity() {
                             putString(QemuIpc.KEY_MACHINE_TYPE, vm.machineType)
                             putString(QemuIpc.KEY_DISK_INTERFACE, vm.diskInterface)
                             putString(QemuIpc.KEY_DISPLAY_ADAPTER, vm.displayAdapter)
-                            putBoolean("three_d_acceleration", vm.threeDAcceleration && vm.displayAdapter == "VirtIO VGA")
+                            putBoolean(
+                                "three_d_acceleration",
+                                vm.threeDAcceleration && (vm.displayAdapter == "VirtIO VGA" || vm.displayAdapter == "VirtIO GPU (PCI)")
+                            )
                             putString("graphics_engine", vm.graphicsEngine)
                             putBoolean(QemuIpc.KEY_NETWORK_ENABLED, vm.networkEnabled)
                             putString(QemuIpc.KEY_NETWORK_ADAPTER, vm.networkAdapter)
@@ -1834,6 +2381,13 @@ class MainActivity : SDLActivity() {
                             putBoolean(QemuIpc.KEY_VIRTIO_BALLOON, vm.virtioBalloon)
                             putString(QemuIpc.KEY_USB_DRIVE_URI, vm.usbDriveImage)
                             putString(QemuIpc.KEY_USB_DRIVE_NAME, vm.usbDriveImageName)
+                            // v2.0.0 Core Engine 2.0 keys
+                            putString(QemuIpc.KEY_VM_NAME, vm.name)
+                            putBoolean(QemuIpc.KEY_SANDBOX_MODE, vm.sandboxMode)
+                            putString(QemuIpc.KEY_FLOPPY_URI, vm.floppyImage)
+                            putString(QemuIpc.KEY_FLOPPY_NAME, vm.floppyImageName)
+                            putString(QemuIpc.KEY_SHARED_FOLDER_MODE, vm.sharedFolderMode)
+                            putBoolean(QemuIpc.KEY_ENABLE_KVM, vm.enableKvm)
                         }
 
                         val message = Message.obtain(null, QemuIpc.MSG_START_VM)
@@ -1853,6 +2407,7 @@ class MainActivity : SDLActivity() {
                         )
                     } catch (error: Throwable) {
                         qemuProcessActive.set(false)
+                        AdMobManager.setVmSessionActive(false)
                         qemuSessionEndedCallback = null
                         Log.e("RedBoxQemuIPC", "Failed to send VM start request", error)
                         mainHandler.post { onResult("QEMU start failed: ${error.message}") }
@@ -1901,6 +2456,11 @@ class MainActivity : SDLActivity() {
             return
         }
 
+        AdMobManager.setVmSessionActive(false)
+        dismissExternalDisplay()
+        redBoxPortalServer?.stop()
+        redBoxPortalServer = null
+
         if (qemuServiceBound) {
             try {
                 unbindService(
@@ -1931,8 +2491,26 @@ fun RedBoxApp(
     rgeLiveFps: Int = 0,
     rgeGuestWidth: Int = 0,
     rgeGuestHeight: Int = 0,
+    rgeGpuActive: Boolean = false,
+    rgeGpuName: String = "",
+    rgeGpuSwapCount: Long = 0L,
+    effectiveRamMb: Int = 0,
+    effectiveTcgMb: Int = 0,
+    below4gMb: Int = 0,
+    above4gMb: Int = 0,
+    ramClamped: Boolean = false,
     batteryTempTenths: Int = 0,
     thermalStatus: Int = 0,
+    thumbnailRefreshTick: Int = 0,
+    portalPort: Int = RedBoxPortalHttpHelper.DEFAULT_PORT,
+    isInPipMode: Boolean = false,
+    isExternalDisplayActive: Boolean = false,
+    isAirViewActive: Boolean = false,
+    isVmPaused: Boolean = false,
+    isSandboxSession: Boolean = false,
+    liveSnapshots: List<VmSnapshotEntry> = emptyList(),
+    liveSnapshotsMessage: String = "",
+    liveMonitorOutput: String = "",
     onVMLibrarySaved: (List<VMModel>) -> Unit,
     onDonate: () -> Unit,
     onStopQemu: () -> Boolean,
@@ -2004,6 +2582,15 @@ fun RedBoxApp(
     }
     var showWelcomeScreen by rememberSaveable {
         mutableStateOf(true)
+    }
+    var showStartupWhatsNew by rememberSaveable {
+        mutableStateOf(RedBoxWhatsNewPrefs.shouldShowOnStartup(context))
+    }
+    var showNewsHub by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var showRcdDatabase by rememberSaveable {
+        mutableStateOf(false)
     }
 
     // Restart the welcome timer when first-time setup finishes.
@@ -2097,13 +2684,6 @@ fun RedBoxApp(
 
         RedBoxSupportLog.add("$action for VM '${updatedVM.name}'")
         Log.d("RedBoxStorage", "$action: ${updatedVM.name}")
-        if (isVMRunning) {
-            Toast.makeText(
-                context,
-                "$action — restart VM to apply the new disc",
-                Toast.LENGTH_LONG
-            ).show()
-        }
     }
 
     val ioScope = rememberCoroutineScope()
@@ -2127,6 +2707,17 @@ fun RedBoxApp(
                     "Primary ISO changed",
                     allowWhileRunning = true
                 )
+                if (isVMRunning) {
+                    val hostActivity = context as? MainActivity
+                    val swapped = hostActivity?.hotSwapCdRomLive("redbox_cd0", uri.toString()) == true
+                    if (!swapped) {
+                        Toast.makeText(
+                            context,
+                            "Primary ISO saved — restart VM if hot-swap was unavailable",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
         }
     }
@@ -2150,6 +2741,17 @@ fun RedBoxApp(
                     "Driver ISO changed",
                     allowWhileRunning = true
                 )
+                if (isVMRunning) {
+                    val hostActivity = context as? MainActivity
+                    val swapped = hostActivity?.hotSwapCdRomLive("redbox_cd1", uri.toString()) == true
+                    if (!swapped) {
+                        Toast.makeText(
+                            context,
+                            "Driver ISO saved — restart VM if CD-ROM 2 wasn't attached at boot",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
         }
     }
@@ -2411,6 +3013,14 @@ fun RedBoxApp(
      */
     BackHandler(enabled = true) {
         when {
+            showNewsHub -> {
+                showNewsHub = false
+            }
+
+            showRcdDatabase -> {
+                showRcdDatabase = false
+            }
+
             showAiAssistant -> {
                 showAiAssistant = false
             }
@@ -2452,6 +3062,43 @@ fun RedBoxApp(
                 )
             }
         }
+    }
+
+    if (showNewsHub) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+            RedBoxNewsScreen(
+                onBack = { showNewsHub = false },
+                onOpenRcd = {
+                    showNewsHub = false
+                    showRcdDatabase = true
+                },
+                onOpenAiTutorial = {
+                    showNewsHub = false
+                    aiFocusSelectedVm = false
+                    aiAutoAuditFocusedVm = false
+                    showAiAssistant = true
+                }
+            )
+        }
+        return
+    }
+
+    if (showRcdDatabase) {
+        RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+            RedBoxCompatibilityScreen(
+                onBack = { showRcdDatabase = false },
+                onCreateOptimalVm = { optimalVm ->
+                    val updated = savedVMs + optimalVm
+                    savedVMs = updated
+                    rememberSelectedVM(updated.lastIndex)
+                    onVMLibrarySaved(updated)
+                    RedBoxSupportLog.add("RCD created optimal VM profile '${optimalVm.name}'")
+                    showRcdDatabase = false
+                    selectedTab = 1
+                }
+            )
+        }
+        return
     }
 
     if (showAiAssistant) {
@@ -2554,30 +3201,53 @@ fun RedBoxApp(
             rgeLiveFps = rgeLiveFps,
             rgeGuestWidth = rgeGuestWidth,
             rgeGuestHeight = rgeGuestHeight,
+            rgeGpuActive = rgeGpuActive,
+            rgeGpuName = rgeGpuName,
+            rgeGpuSwapCount = rgeGpuSwapCount,
+            effectiveRamMb = effectiveRamMb,
+            effectiveTcgMb = effectiveTcgMb,
+            below4gMb = below4gMb,
+            above4gMb = above4gMb,
+            ramClamped = ramClamped,
             batteryTempTenths = batteryTempTenths,
             thermalStatus = thermalStatus,
+            isInPipMode = isInPipMode,
+            isExternalDisplayActive = isExternalDisplayActive,
+            isAirViewActive = isAirViewActive,
+            isVmPaused = isVmPaused,
+            isSandboxSession = isSandboxSession || selectedVM.sandboxMode,
+            liveSnapshots = liveSnapshots,
+            liveSnapshotsMessage = liveSnapshotsMessage,
+            liveMonitorOutput = liveMonitorOutput,
+            onThumbnailSaved = { (context as? MainActivity)?.notifyThumbnailUpdated() },
             onChangePrimaryIso = {
                 primaryIsoPicker.launch(arrayOf("application/x-iso9660-image", "application/octet-stream", "*/*"))
             },
             onEjectPrimaryIso = {
-                if (selectedVM.isoImage.isNotBlank()) {
+                if (selectedVM.isoImage.isNotBlank() || isVMRunning) {
                     updateSelectedVMMedia(
                         selectedVM.copy(isoImage = "", isoImageName = ""),
                         "Primary ISO ejected",
                         allowWhileRunning = true
                     )
+                    if (isVMRunning) {
+                        (context as? MainActivity)?.ejectCdRomLive("redbox_cd0")
+                    }
                 }
             },
             onChangeDriverIso = {
                 driverIsoQuickPicker.launch(arrayOf("application/x-iso9660-image", "application/octet-stream", "*/*"))
             },
             onEjectDriverIso = {
-                if (selectedVM.driverIsoImage.isNotBlank()) {
+                if (selectedVM.driverIsoImage.isNotBlank() || isVMRunning) {
                     updateSelectedVMMedia(
                         selectedVM.copy(driverIsoImage = "", driverIsoImageName = ""),
                         "Driver ISO ejected",
                         allowWhileRunning = true
                     )
+                    if (isVMRunning) {
+                        (context as? MainActivity)?.ejectCdRomLive("redbox_cd1")
+                    }
                 }
             },
             onStop = {
@@ -2600,6 +3270,68 @@ fun RedBoxApp(
     }
 
     if (showVMDetails && selectedVM != null) {
+        fun launchSelectedVm(forceSandbox: Boolean = false) {
+            if (isVMRunning) return
+            val launchVm = if (forceSandbox) selectedVM.copy(sandboxMode = true) else selectedVM
+            val validationError = validateVMForStart(launchVm)
+
+            if (validationError != null) {
+                qemuRuntimeStatus = validationError
+                RedBoxSupportLog.add(
+                    "Validation blocked VM start: ${launchVm.name} \u2014 $validationError"
+                )
+            } else {
+                val launchedVmIndex = selectedVMIndex
+                val launchEpoch = System.currentTimeMillis()
+                activeSessionStartEpochMs = launchEpoch
+                if (launchedVmIndex in savedVMs.indices) {
+                    val stamped = savedVMs.toMutableList()
+                    stamped[launchedVmIndex] = stamped[launchedVmIndex].copy(lastRunEpochMs = launchEpoch)
+                    savedVMs = stamped
+                    onVMLibrarySaved(stamped)
+                }
+
+                isVMRunning = true
+                runningVMIndex = launchedVmIndex
+                showVMDetails = false
+                showVMScreen = true
+                qemuRuntimeStatus = if (launchVm.sandboxMode) "Starting QEMU (Sandbox)..." else "Starting QEMU..."
+
+                RedBoxSupportLog.add(
+                    "Starting VM '${launchVm.name}'${if (launchVm.sandboxMode) " [SANDBOX]" else ""}: arch=${launchVm.architecture}, RAM=${launchVm.ram}, cores=${launchVm.cpuCores}, machine=${launchVm.machineType}, diskInterface=${launchVm.diskInterface}, cache=${launchVm.diskCacheMode}, display=${launchVm.displayAdapter} (${launchVm.displayResolution} ${launchVm.vramMb}MB), disk=${launchVm.diskImageName.ifBlank { "none" }}, ISO=${launchVm.isoImageName.ifBlank { "none" }}, floppy=${launchVm.floppyImageName.ifBlank { "none" }}"
+                )
+
+                onStartQemu(launchVm) { result ->
+                    qemuRuntimeStatus = result
+                    isVMRunning = false
+                    runningVMIndex = -1
+
+                    val elapsedSec = if (activeSessionStartEpochMs > 0L) {
+                        ((System.currentTimeMillis() - activeSessionStartEpochMs) / 1000L).coerceAtLeast(0L)
+                    } else 0L
+                    activeSessionStartEpochMs = 0L
+                    if (elapsedSec > 0L && launchedVmIndex in savedVMs.indices) {
+                        val updatedLib = savedVMs.toMutableList()
+                        val target = updatedLib[launchedVmIndex]
+                        updatedLib[launchedVmIndex] = target.copy(
+                            totalRuntimeSeconds = target.totalRuntimeSeconds + elapsedSec
+                        )
+                        savedVMs = updatedLib
+                        onVMLibrarySaved(updatedLib)
+                    }
+
+                    RedBoxSupportLog.add(
+                        "VM '${launchVm.name}' session result (${elapsedSec}s): $result"
+                    )
+
+                    Log.d(
+                        "RedBoxQEMU",
+                        "Result returned to UI: $result"
+                    )
+                }
+            }
+        }
+
         RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
         VMDetailsScreen(
             vm = selectedVM,
@@ -2611,74 +3343,15 @@ fun RedBoxApp(
                 } else {
                     ""
                 },
+            thumbnailRefreshTick = thumbnailRefreshTick,
             onEditVM = {
                 if (!isVMRunning) {
                     showVMDetails = false
                     showEditVM = true
                 }
             },
-            onStartVM = {
-                if (!isVMRunning) {
-                    val validationError =
-                        validateVMForStart(selectedVM)
-
-                    if (validationError != null) {
-                        qemuRuntimeStatus = validationError
-                        RedBoxSupportLog.add(
-                            "Validation blocked VM start: ${selectedVM.name} \u2014 $validationError"
-                        )
-                    } else {
-                        val launchedVmIndex = selectedVMIndex
-                        val launchEpoch = System.currentTimeMillis()
-                        activeSessionStartEpochMs = launchEpoch
-                        if (launchedVmIndex in savedVMs.indices) {
-                            val stamped = savedVMs.toMutableList()
-                            stamped[launchedVmIndex] = stamped[launchedVmIndex].copy(lastRunEpochMs = launchEpoch)
-                            savedVMs = stamped
-                            onVMLibrarySaved(stamped)
-                        }
-
-                        isVMRunning = true
-                        runningVMIndex = launchedVmIndex
-                        showVMDetails = false
-                        showVMScreen = true
-                        qemuRuntimeStatus = "Starting QEMU..."
-
-                        RedBoxSupportLog.add(
-                            "Starting VM '${selectedVM.name}': arch=${selectedVM.architecture}, RAM=${selectedVM.ram}, cores=${selectedVM.cpuCores}, machine=${selectedVM.machineType}, diskInterface=${selectedVM.diskInterface}, cache=${selectedVM.diskCacheMode}, display=${selectedVM.displayAdapter} (${selectedVM.displayResolution} ${selectedVM.vramMb}MB), disk=${selectedVM.diskImageName.ifBlank { "none" }}, ISO=${selectedVM.isoImageName.ifBlank { "none" }}, customQemu=${selectedVM.qemuParams.isNotBlank()}"
-                        )
-
-                        onStartQemu(selectedVM) { result ->
-                            qemuRuntimeStatus = result
-                            isVMRunning = false
-                            runningVMIndex = -1
-
-                            val elapsedSec = if (activeSessionStartEpochMs > 0L) {
-                                ((System.currentTimeMillis() - activeSessionStartEpochMs) / 1000L).coerceAtLeast(0L)
-                            } else 0L
-                            activeSessionStartEpochMs = 0L
-                            if (elapsedSec > 0L && launchedVmIndex in savedVMs.indices) {
-                                val updatedLib = savedVMs.toMutableList()
-                                val target = updatedLib[launchedVmIndex]
-                                updatedLib[launchedVmIndex] = target.copy(
-                                    totalRuntimeSeconds = target.totalRuntimeSeconds + elapsedSec
-                                )
-                                savedVMs = updatedLib
-                                onVMLibrarySaved(updatedLib)
-                            }
-
-                            RedBoxSupportLog.add(
-                                "VM '${selectedVM.name}' session result (${elapsedSec}s): $result"
-                            )
-
-                            Log.d(
-                                "RedBoxQEMU",
-                                "Result returned to UI: $result"
-                            )
-                        }
-                    }
-                }
-            },
+            onStartVM = { launchSelectedVm(forceSandbox = false) },
+            onStartSandboxVM = { launchSelectedVm(forceSandbox = true) },
             onStopVM = {
                 qemuRuntimeStatus = "Stopping QEMU..."
                 RedBoxSupportLog.add("Stop requested for VM '${selectedVM.name}'")
@@ -2920,13 +3593,21 @@ fun RedBoxApp(
         RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
             RedBoxFirstTimeSetup(
                 initialName = profileName,
+                initialAvatarUri = profileAvatarUri,
                 darkTheme = darkTheme,
                 onThemeChanged = { setDarkThemePreference(it) },
-                onFinish = { chosenName ->
+                onFinish = { chosenName, chosenAvatarUri ->
                     val safeName = chosenName.trim().take(32).ifEmpty { "User" }
                     profileName = safeName
-                    profilePreferences.edit().putString("profile_name", safeName).apply()
-                    setupPreferences.edit().putBoolean("completed", true).apply()
+                    profileAvatarUri = chosenAvatarUri
+                    profilePreferences.edit()
+                        .putString("profile_name", safeName)
+                        .putString("profile_avatar_uri", chosenAvatarUri)
+                        .apply()
+                    setupPreferences.edit()
+                        .putBoolean("completed", true)
+                        .putBoolean("terms_accepted_v2", true)
+                        .apply()
                     showFirstSetup = false
                 }
             )
@@ -2945,6 +3626,18 @@ fun RedBoxApp(
     }
 
     RedBoxMaterialTheme(darkTheme = darkTheme, themePack = activeThemePack) {
+        if (showStartupWhatsNew) {
+            RedBoxWhatsNewDialog(
+                showDontShowCheckbox = true,
+                onDismiss = { dontShowAgain ->
+                    if (dontShowAgain) {
+                        RedBoxWhatsNewPrefs.setDontShowAgain(context, true)
+                    }
+                    showStartupWhatsNew = false
+                }
+            )
+        }
+
         if (showReadinessLabDialog) {
             val report = readinessReport ?: RedBoxDeviceReadiness.analyze(context)
             RedBoxDeviceReadinessDialog(
@@ -2976,7 +3669,7 @@ fun RedBoxApp(
                         },
                         text = {
                             Text(
-                                text = "RedBox AI",
+                                text = "RedBox AI v3",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
@@ -2985,8 +3678,9 @@ fun RedBoxApp(
                 }
             },
             bottomBar = {
-                RedBoxBottomBar(
+                RedBoxLiquidGlassBottomBar(
                     selectedTab = selectedTab,
+                    isVmRunning = isVMRunning,
                     onSelected = {
                         selectedTab = it
                     }
@@ -3003,10 +3697,21 @@ fun RedBoxApp(
                             runningVMIndex ==
                                 (if (selectedVM != null) selectedVMIndex else 0),
                     qemuStatus = qemuStatus,
+                    thumbnailRefreshTick = thumbnailRefreshTick,
+                    rgeLiveFps = rgeLiveFps,
+                    rgeGpuActive = rgeGpuActive,
+                    rgeGpuName = rgeGpuName,
+                    portalPort = portalPort,
                     readinessReport = readinessReport,
                     onOpenReadinessLab = {
                         readinessReport = RedBoxDeviceReadiness.analyze(context)
                         showReadinessLabDialog = true
+                    },
+                    onOpenNewsHub = {
+                        showNewsHub = true
+                    },
+                    onOpenCompatibilityDb = {
+                        showRcdDatabase = true
                     },
                     onCreateVM = {
                         showCreateVM = true
@@ -3033,6 +3738,7 @@ fun RedBoxApp(
                     savedVMs = savedVMs,
                     runningVMIndex = runningVMIndex,
                     isRunning = isVMRunning,
+                    thumbnailRefreshTick = thumbnailRefreshTick,
                     onCreateVM = {
                         showCreateVM = true
                     },
@@ -3054,6 +3760,7 @@ fun RedBoxApp(
                     modifier = Modifier.padding(innerPadding),
                     profileName = profileName,
                     savedVMs = savedVMs,
+                    isVmRunning = isVMRunning,
                     onMountIsoOnVm = { vmIdx, isoPath, isoName, asDriverIso ->
                         if (vmIdx in savedVMs.indices) {
                             val updated = savedVMs.toMutableList()
@@ -3135,6 +3842,13 @@ fun RedBoxApp(
                             "Created Live VM '${newVm.name}' — tap Start VM to boot immediately!",
                             Toast.LENGTH_LONG
                         ).show()
+                    },
+                    onAddPreconfiguredVm = { templateVm ->
+                        val updated = savedVMs + templateVm
+                        savedVMs = updated
+                        onVMLibrarySaved(updated)
+                        rememberSelectedVM(updated.lastIndex)
+                        RedBoxSupportLog.add("VM Market added preconfigured VM '${templateVm.name}'")
                     }
                 )
 
@@ -3167,8 +3881,14 @@ fun RedBoxApp(
                         readinessReport = RedBoxDeviceReadiness.analyze(context)
                         showReadinessLabDialog = true
                     },
+                    onOpenNewsHub = {
+                        showNewsHub = true
+                    },
+                    onOpenCompatibilityDb = {
+                        showRcdDatabase = true
+                    },
                     onExportFullBackup = {
-                        exportFullBackupLauncher.launch("RedBox_v1.5.1_Backup.redbox-backup.json")
+                        exportFullBackupLauncher.launch("RedBox_v2.0.0_Backup.redbox-backup.json")
                     },
                     onRestoreFullBackup = {
                         restoreFullBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -3196,111 +3916,487 @@ fun RedBoxApp(
     }
 }
 
+private data class RedBoxAvatarPreset(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val colorStart: Color,
+    val colorEnd: Color
+)
+
+private val REDBOX_AVATAR_PRESETS = listOf(
+    RedBoxAvatarPreset("preset:crimson", "Crimson", Icons.Filled.Computer, Color(0xFFFF2A42), Color(0xFF9E1022)),
+    RedBoxAvatarPreset("preset:cyber", "Cyber", Icons.Filled.Bolt, Color(0xFFFF2E97), Color(0xFF00F5D4)),
+    RedBoxAvatarPreset("preset:emerald", "Matrix", Icons.Filled.Terminal, Color(0xFF10B981), Color(0xFF047857)),
+    RedBoxAvatarPreset("preset:sapphire", "Glass", Icons.Filled.AutoAwesome, Color(0xFF0A84FF), Color(0xFF64D2FF)),
+    RedBoxAvatarPreset("preset:gold", "Retro", Icons.Filled.SportsEsports, Color(0xFFF59E0B), Color(0xFFEA580C)),
+    RedBoxAvatarPreset("preset:violet", "Studio", Icons.Filled.RocketLaunch, Color(0xFFA855F7), Color(0xFF6366F1))
+)
+
 @Composable
 private fun RedBoxFirstTimeSetup(
     initialName: String,
+    initialAvatarUri: String,
     darkTheme: Boolean,
     onThemeChanged: (Boolean) -> Unit,
-    onFinish: (String) -> Unit
+    onFinish: (String, String) -> Unit
 ) {
+    val context = LocalContext.current
+    var step by rememberSaveable { mutableIntStateOf(0) } // 0 = Welcome, 1 = Terms & Service, 2 = Avatar & Name
+    var termsAccepted by rememberSaveable { mutableStateOf(false) }
     var displayName by rememberSaveable { mutableStateOf(initialName) }
+    var selectedAvatarUri by rememberSaveable { mutableStateOf(initialAvatarUri.ifBlank { "preset:sapphire" }) }
+
+    val setupAvatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (error: Exception) {
+                Log.w("RedBoxSetup", "Could not persist setup avatar permission", error)
+            }
+            selectedAvatarUri = uri.toString()
+        }
+    }
+
+    val stepTitles = listOf("Welcome", "Terms & Service", "Avatar & Name")
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground
+        color = RedBoxBackground,
+        contentColor = RedBoxTextPrimary
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 42.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
-            Image(
-                painter = painterResource(R.drawable.redbox_logo),
-                contentDescription = "RedBox logo",
-                modifier = Modifier.size(82.dp)
-            )
-            Text(
-                text = "WELCOME TO REDBOX",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Make it yours.",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Set up your personal PC emulator experience. No account or internet connection required.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                contentColor = MaterialTheme.colorScheme.onSurface
+            // Top step indicator pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(
-                        text = "YOUR PROFILE",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it.take(32) },
-                        label = { Text("Display name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    Text(
-                        text = "APPEARANCE",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                stepTitles.forEachIndexed { idx, label ->
+                    val active = idx == step
+                    val completed = idx < step
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column {
-                            Text(
-                                text = "Dark mode",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Choose your preferred appearance",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = darkTheme, onCheckedChange = onThemeChanged)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    when {
+                                        active -> RedBoxCrimson
+                                        completed -> RedBoxStatusOnline
+                                        else -> RedBoxCardBorder
+                                    }
+                                )
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "${idx + 1}. $label",
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            color = if (active) RedBoxTextPrimary else RedBoxTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
-            Spacer(Modifier.weight(1f, fill = false))
-            Button(
-                onClick = { onFinish(displayName) },
+
+            Spacer(Modifier.height(20.dp))
+
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(18.dp)
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text("Start using RedBox", fontWeight = FontWeight.Bold)
+                when (step) {
+                    // ========================================================
+                    // STEP 1: WELCOME
+                    // ========================================================
+                    0 -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(28.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(RedBoxHeroGradient)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.redbox_logo),
+                                    contentDescription = "RedBox logo",
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .clip(RoundedCornerShape(22.dp))
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = RedBoxCrimson.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "REDBOX v2.0.0 · MASTER EDITION",
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 1.sp,
+                                        color = RedBoxCrimson
+                                    )
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Welcome to RedBox PC",
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = RedBoxTextPrimary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Run full Windows, Linux, and classic PC virtual machines right on your Android phone or tablet — private, local, and account-free.",
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    color = RedBoxTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.dp, RedBoxCardBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                listOf(
+                                    Triple(Icons.Filled.Speed, "QEMU 11.1 + RGE v3.0 GPU", "Full 4 GB+ RAM, NVMe Q35 SSDs, OpenGL ES 3.0 shaders & live snapshots."),
+                                    Triple(Icons.Filled.AutoAwesome, "RedBox AI v3 & Prebuilt VM Market", "Instant QCOW2/IMG tutorials, 1-tap tuning & preconfigured VM profiles."),
+                                    Triple(Icons.Filled.Lock, "100% Local & Private", "Your virtual disks, profiles, and files stay strictly on your device.")
+                                ).forEach { (icon, title, desc) ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(RedBoxCrimson.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(icon, null, tint = RedBoxCrimson, modifier = Modifier.size(20.dp))
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = RedBoxTextPrimary)
+                                            Text(desc, fontSize = 11.5.sp, color = RedBoxTextSecondary, lineHeight = 16.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.dp, RedBoxCardBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.DarkMode, null, tint = RedBoxCyan, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Dark Mode", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = RedBoxTextPrimary)
+                                    Text("Switch between Dark & Light appearance", fontSize = 11.sp, color = RedBoxTextSecondary)
+                                }
+                                Switch(checked = darkTheme, onCheckedChange = onThemeChanged)
+                            }
+                        }
+                    }
+
+                    // ========================================================
+                    // STEP 2: TERMS & SERVICE
+                    // ========================================================
+                    1 -> {
+                        Text(
+                            text = "Terms & Service",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxTextPrimary
+                        )
+                        Text(
+                            text = "Please review and accept RedBox PC Emulator's terms before continuing.",
+                            fontSize = 13.sp,
+                            color = RedBoxTextSecondary
+                        )
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.dp, RedBoxCardBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "1. Local Virtualization & Software Media",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = RedBoxTextPrimary
+                                )
+                                Text(
+                                    text = "RedBox PC Emulator provides an x86/x86_64 virtualization environment powered by open-source QEMU. RedBox does not include commercial operating systems. You are responsible for supplying legally licensed OS ISO/disk images (or open-source systems from VM Market).",
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    color = RedBoxTextSecondary
+                                )
+
+                                HorizontalDivider(color = RedBoxDivider)
+
+                                Text(
+                                    text = "2. Privacy & On-Device Storage",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = RedBoxTextPrimary
+                                )
+                                Text(
+                                    text = "No RedBox account is required. Your VM configurations, disk images, display name, and avatar remain locally on your device. Internet access is only used when you explicitly download items in VM Market, check updates, or use online RedBox AI.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    color = RedBoxTextSecondary
+                                )
+
+                                HorizontalDivider(color = RedBoxDivider)
+
+                                Text(
+                                    text = "3. Device Safety & Responsibility",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = RedBoxTextPrimary
+                                )
+                                Text(
+                                    text = "Full x86_64 emulation uses significant CPU, memory, and battery resources. Always back up important virtual disks regularly (RedBox QCOW2 snapshots & Full Backup are built in). RedBox is provided \"as is\" without warranty.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { termsAccepted = !termsAccepted },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (termsAccepted) RedBoxStatusOnline.copy(alpha = 0.14f) else RedBoxCardBg,
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (termsAccepted) RedBoxStatusOnline else RedBoxCardBorder
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = termsAccepted,
+                                    onCheckedChange = { termsAccepted = it }
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "I have read and accept the RedBox Terms & Service.",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RedBoxTextPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    // ========================================================
+                    // STEP 3: AVATAR & NAME
+                    // ========================================================
+                    else -> {
+                        Text(
+                            text = "Avatar & Name",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxTextPrimary
+                        )
+                        Text(
+                            text = "Personalize your local RedBox profile. You can update this anytime in Settings.",
+                            fontSize = 13.sp,
+                            color = RedBoxTextSecondary
+                        )
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                RedBoxProfileAvatar(
+                                    avatarUri = selectedAvatarUri,
+                                    size = 86,
+                                    fallbackLetter = displayName.firstOrNull()?.uppercase() ?: "R"
+                                )
+
+                                OutlinedButton(
+                                    onClick = { setupAvatarPicker.launch(arrayOf("image/*")) },
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Filled.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Choose Photo from Gallery", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
+
+                                Text(
+                                    text = "OR PICK A STYLIZED AVATAR",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.sp,
+                                    color = RedBoxTextMuted
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    REDBOX_AVATAR_PRESETS.forEach { preset ->
+                                        val isChosen = selectedAvatarUri == preset.id
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(Brush.linearGradient(listOf(preset.colorStart, preset.colorEnd)))
+                                                .clickable { selectedAvatarUri = preset.id },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = preset.icon,
+                                                contentDescription = preset.label,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            if (isChosen) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.25f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = displayName,
+                                    onValueChange = { displayName = it.take(32) },
+                                    label = { Text("Display name") },
+                                    placeholder = { Text("Enter your name") },
+                                    leadingIcon = { Icon(Icons.Filled.Person, null, tint = RedBoxCrimson) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            Text(
-                text = "Your virtual machines and local files remain on your device.",
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (step > 0) {
+                    OutlinedButton(
+                        onClick = { step -= 1 },
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text("Back", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        when (step) {
+                            0 -> step = 1
+                            1 -> if (termsAccepted) step = 2
+                            else -> onFinish(displayName, selectedAvatarUri)
+                        }
+                    },
+                    enabled = step != 1 || termsAccepted,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RedBoxCrimson,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = when (step) {
+                            0 -> "Continue"
+                            1 -> "Accept & Continue"
+                            else -> "Start Using RedBox"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+            }
         }
     }
 }
@@ -5114,8 +6210,11 @@ private fun RedBoxProfileAvatar(
     fallbackLetter: String
 ) {
     val context = LocalContext.current
+    val preset = remember(avatarUri) {
+        REDBOX_AVATAR_PRESETS.firstOrNull { it.id == avatarUri }
+    }
     val avatarBitmap by produceState<Bitmap?>(initialValue = null, key1 = avatarUri) {
-        value = if (avatarUri.isBlank()) {
+        value = if (avatarUri.isBlank() || avatarUri.startsWith("preset:")) {
             null
         } else {
             withContext(Dispatchers.IO) {
@@ -5140,23 +6239,41 @@ private fun RedBoxProfileAvatar(
         tonalElevation = 8.dp
     ) {
         val resolvedAvatar = avatarBitmap
-        if (resolvedAvatar != null) {
-            Image(
-                bitmap = resolvedAvatar.asImageBitmap(),
-                contentDescription = "Profile avatar",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-            )
-        } else {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = fallbackLetter,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = (size * 0.46f).sp,
-                    fontWeight = FontWeight.Bold
+        when {
+            resolvedAvatar != null -> {
+                Image(
+                    bitmap = resolvedAvatar.asImageBitmap(),
+                    contentDescription = "Profile avatar",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
                 )
+            }
+            preset != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(preset.colorStart, preset.colorEnd))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = preset.icon,
+                        contentDescription = preset.label,
+                        tint = Color.White,
+                        modifier = Modifier.size((size * 0.48f).dp)
+                    )
+                }
+            }
+            else -> {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = fallbackLetter,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontSize = (size * 0.46f).sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -5174,6 +6291,8 @@ private fun RedBoxSettingsMaterial(
     onDonate: () -> Unit,
     onOpenAiAssistant: () -> Unit = {},
     onOpenReadinessLab: () -> Unit = {},
+    onOpenNewsHub: () -> Unit = {},
+    onOpenCompatibilityDb: () -> Unit = {},
     onExportFullBackup: () -> Unit = {},
     onRestoreFullBackup: () -> Unit = {},
     onProfileAvatarChanged: (String) -> Unit,
@@ -5187,11 +6306,19 @@ private fun RedBoxSettingsMaterial(
     var updateMessage by remember { mutableStateOf("Tap Check Now to look for GitHub releases.") }
     val githubReleasesUrl = "https://github.com/RedBoxEmu/RedBox-PC-Emulator/releases"
     val playStoreUrl = "https://play.google.com/store/apps/details?id=${context.packageName}"
+    val playStoreMarketUri = "market://details?id=${context.packageName}"
     fun openUpdateLink(url: String) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (error: Exception) {
             Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun openPlayStoreRating() {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(playStoreMarketUri)))
+        } catch (_: Exception) {
+            openUpdateLink(playStoreUrl)
         }
     }
     fun checkGitHubRelease() {
@@ -5253,6 +6380,8 @@ private fun RedBoxSettingsMaterial(
     var showStorageDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSupportLogDialog by remember { mutableStateOf(false) }
+    var showAdPrivacyDialog by remember { mutableStateOf(false) }
+    var showDownloadManagerDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var profileNameDraft by remember(profileName) {
         mutableStateOf(profileName)
@@ -5367,14 +6496,79 @@ private fun RedBoxSettingsMaterial(
         )
     }
 
+    if (showDownloadManagerDialog) {
+        RedBoxDownloadManagerDialog(
+            onDismiss = { showDownloadManagerDialog = false }
+        )
+    }
+
+    if (showAdPrivacyDialog) {
+        val isTestAds = AdConfig.isUsingTestAds(AdMobManager.remoteSettings)
+        AlertDialog(
+            onDismissRequest = { showAdPrivacyDialog = false },
+            title = { Text("Marketplace Ads & Privacy") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "RedBox PC Emulator stays free without a mandatory Premium subscription by showing clearly labeled Google AdMob ads exclusively inside the RedBox Marketplace.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• Ads NEVER appear during VM boot, Windows/Linux execution, gameplay, shutdown, inside the VM display, or during active downloads.\n" +
+                            "• Your virtual machines, disk images, ISOs, and local profile stay 100% on your device and are never shared with ad networks.\n" +
+                            "• Essential driver downloads (VirtIO-Win) never show download ad prompts.",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Status: ${AdMobManager.lastConsentStatusMessage}" +
+                            if (isTestAds) " (Test Ads Mode)" else "",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RedBoxCyan
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val activity = MarketplaceAdCoordinator.findActivity(context)
+                        if (activity != null) {
+                            AdMobManager.showPrivacyOptionsForm(activity) { message ->
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            Toast.makeText(context, "Privacy form unavailable right now", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text(
+                        if (AdMobManager.isPrivacyOptionsRequired) {
+                            "Manage Ad Consent"
+                        } else {
+                            "Review Privacy Options"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdPrivacyDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("About RedBox") },
+            title = { Text("About RedBox PC Emulator") },
             text = {
                 Text(
-                    "RedBox PC Emulator\nVersion 1.5.1\n\n" +
-                            "A QEMU-based PC emulator for Android with RGE v2.2 Adaptive Turbo Engine, RedBox AI v2, and Marketplace 2.0.\n\n" +
+                    "RedBox PC Emulator\nVersion 2.0.0 — Master Edition\n\n" +
+                            "Powered by native QEMU 11.1.1 (arm64-v8a), RGE v3.0 OpenGL ES GPU, NVMe Q35, Optional KVM, RedBox AI v3, Compatibility Database (RCD), Theme Packs 1 & 2, and Preconfigured VM Market.\n\n" +
                             "Run. Explore. Create."
                 )
             },
@@ -5387,40 +6581,9 @@ private fun RedBoxSettingsMaterial(
     }
 
     if (showWhatsNewDialog) {
-        AlertDialog(
-            onDismissRequest = { showWhatsNewDialog = false },
-            title = { Text("What's New in v1.5.1") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .height(440.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text("Version 1.5.1 \u2014 Stability & Crash Fix Release", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Targeted fixes for confirmed Google Play Console crashes, memory limits, and CreateVM responsiveness while preserving all v1.5.0 features.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83D\uDEE1\uFE0F Native Library & ABI Reliability (UnsatisfiedLinkError Fix)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Replaced static native loading in startup initializers with RedBoxNativeLoader, locked APK/AAB packaging to complete 16 KB-aligned arm64-v8a libraries, and added a clear diagnostic recovery screen if any native library fails to initialize.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83E\uDDE0 Memory & OutOfMemoryError Protection", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Enforced strict streaming size limits on VM JSON imports (256 KB), full backup restores (2 MB), live logcat dumps (64 KB), support logs, and API responses, plus downsampled background avatar decoding so large binary files or photos can never exhaust memory.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\u26A1 CreateVM & Storage ANR Fixes", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("Moved blank disk creation (ftruncate), Shared Folder file copying, SAF document metadata queries, JSON import/export, and cache cleanup off the main thread onto Dispatchers.IO with live progress indicators.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text("\uD83D\uDE80 Includes All v1.5.0 Features", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("RGE v2.2 Adaptive Engine & BQL-safe XHCI/USB input dispatch, RedBox AI Assistant v2, Marketplace 2.0, CRT Retro Filters, Custom Macros, Device Readiness Lab, and Full Backup & Restore.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showWhatsNewDialog = false }) {
-                    Text("Done")
-                }
-            }
+        RedBoxWhatsNewDialog(
+            showDontShowCheckbox = false,
+            onDismiss = { showWhatsNewDialog = false }
         )
     }
 
@@ -5495,7 +6658,7 @@ private fun RedBoxSettingsMaterial(
                     onClick = {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 1.5.1 Support Log")
+                            putExtra(Intent.EXTRA_SUBJECT, "RedBox 2.0.0 Support Log")
                             putExtra(Intent.EXTRA_TEXT, report)
                         }
                         context.startActivity(
@@ -5586,64 +6749,221 @@ private fun RedBoxSettingsMaterial(
     }
 
     val installedVersion = remember(context.packageName) {
-        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.1" }
-        catch (_: Exception) { "1.5.1" }
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.0.0" }
+        catch (_: Exception) { "2.0.0" }
     }
-    var selectedCategory by rememberSaveable { mutableStateOf("Personal") }
-    val categories = listOf("Personal", "App & tools", "Community")
+    var selectedCategory by rememberSaveable { mutableStateOf("Appearance") }
+    val categories = listOf("Appearance", "Hub & Tools", "System", "Community")
+    val activeIconSet = RedBoxThemeIcons
 
     Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
+        // Upgraded v2.0.0 Liquid Glass Control Center Header
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("REDBOX / CONTROL CENTER", color = MaterialTheme.colorScheme.primary,
-                    fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(5.dp))
-                Text("Your settings.", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Text("Your PC. Your rules.", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp)
-            }
-            Image(painter = painterResource(id = R.drawable.redbox_logo),
-                contentDescription = "RedBox logo", modifier = Modifier.size(68.dp).clip(RoundedCornerShape(18.dp)),
-                contentScale = ContentScale.Fit)
-        }
-        Spacer(Modifier.height(18.dp))
-
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-            Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RedBoxProfileAvatar(avatarUri = profileAvatarUri, size = 58,
-                        fallbackLetter = profileName.firstOrNull()?.uppercaseChar()?.toString() ?: "R")
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("WELCOME BACK", fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .7f))
-                        Text(profileName, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("RedBox member", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .75f))
+                    Text(
+                        text = "REDBOX / CONTROL CENTER",
+                        color = RedBoxCrimson,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.4.sp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = RedBoxCyan.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "v$installedVersion",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxCyan
+                        )
                     }
                 }
-                Spacer(Modifier.height(15.dp))
-                Button(onClick = { profileNameDraft = profileName; showProfileDialog = true },
-                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Text("Edit profile & avatar")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Settings",
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = RedBoxTextPrimary
+                )
+                Text(
+                    text = "${themePack.displayName} · ${activeIconSet.styleLabel}",
+                    color = RedBoxTextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = RedBoxCardBg,
+                border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RedBoxLiquidGlassSpecularBrush),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = activeIconSet.emblem,
+                        contentDescription = null,
+                        tint = RedBoxCrimson,
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
-        Text("PREFERENCES", fontSize = 11.sp, fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+
+        Spacer(Modifier.height(16.dp))
+
+        // Upgraded Liquid Glass Profile Banner
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = RedBoxCardBg,
+            border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush),
+            shadowElevation = if (RedBoxIsDark) 10.dp else 4.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(RedBoxHeroGradient)
+                    .padding(18.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RedBoxProfileAvatar(
+                        avatarUri = profileAvatarUri,
+                        size = 60,
+                        fallbackLetter = profileName.firstOrNull()?.uppercaseChar()?.toString() ?: "R"
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "LOCAL PROFILE",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp,
+                            color = RedBoxCyan
+                        )
+                        Text(
+                            text = profileName,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = RedBoxTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "RedBox Master Member · On-Device",
+                            fontSize = 11.5.sp,
+                            color = RedBoxTextSecondary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { profileNameDraft = profileName; showProfileDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Edit", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Quick Shortcut Strip inside Control Center Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenNewsHub() },
+                        shape = RoundedCornerShape(14.dp),
+                        color = RedBoxSurfaceGlass,
+                        border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Campaign, null, tint = RedBoxCyan, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("News", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                                Text("NativeBox", fontSize = 9.5.sp, color = RedBoxCyan, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenCompatibilityDb() },
+                        shape = RoundedCornerShape(14.dp),
+                        color = RedBoxSurfaceGlass,
+                        border = BorderStroke(1.dp, RedBoxStatusOnline.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Verified, null, tint = RedBoxStatusOnline, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("RCD", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                                Text("Compat DB", fontSize = 9.5.sp, color = RedBoxStatusOnline, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showWhatsNewDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = RedBoxSurfaceGlass,
+                        border = BorderStroke(1.dp, RedBoxCrimson.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.NewReleases, null, tint = RedBoxCrimson, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("v2.0.0", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                                Text("What's New", fontSize = 9.5.sp, color = RedBoxCrimson, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Scrollable modern segmented tabs
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
             categories.forEach { category ->
-                FilterChip(selected = selectedCategory == category,
-                    onClick = { selectedCategory = category }, label = {
-                        Text(category, fontSize = 11.sp, maxLines = 1)
-                    }, modifier = Modifier.weight(1f))
+                FilterChip(
+                    selected = selectedCategory == category,
+                    onClick = { selectedCategory = category },
+                    label = { Text(category, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -5658,7 +6978,7 @@ private fun RedBoxSettingsMaterial(
         ) { category ->
             Column {
                 when (category) {
-                    "Personal" -> {
+                    "Appearance" -> {
                         SettingsCard {
                             SettingsRow(
                                 icon = Icons.Default.DarkMode,
@@ -5671,13 +6991,132 @@ private fun RedBoxSettingsMaterial(
                             SettingsRow(
                                 icon = Icons.Default.Person,
                                 title = "Profile & avatar",
-                                subtitle = "Change your display name and photo",
+                                subtitle = "Change your display name, photo, or stylized avatar",
                                 onClick = { profileNameDraft = profileName; showProfileDialog = true }
                             )
                         }
 
                         Spacer(Modifier.height(14.dp))
 
+                        // THEME PACK 2 — Themes + Custom Icons!
+                        SettingsCard {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        modifier = Modifier.size(36.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = RedBoxCyan.copy(alpha = 0.16f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = RedBoxCyan,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Theme Pack 2 — Themes & Custom Icons",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 15.sp,
+                                            color = RedBoxTextPrimary
+                                        )
+                                        Text(
+                                            text = "Changes UI colors AND navigation icons automatically",
+                                            fontSize = 11.sp,
+                                            color = RedBoxTextSecondary
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RedBoxThemePack.entries.filter { it.isPack2 }.forEach { pack ->
+                                        val isSelected = themePack == pack
+                                        val swatchBg = if (darkTheme) pack.previewBgDark else pack.previewBgLight
+                                        val packIcons = redBoxThemeIconsFor(pack)
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onThemePackChanged(pack) },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (isSelected) pack.previewPrimary.copy(alpha = 0.16f) else RedBoxSurfaceElevated,
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.6.dp else 1.dp,
+                                                color = if (isSelected) pack.previewPrimary else RedBoxCardBorder
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(44.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(swatchBg),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = packIcons.emblem,
+                                                        contentDescription = null,
+                                                        tint = pack.previewPrimary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = pack.displayName,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp,
+                                                            color = RedBoxTextPrimary
+                                                        )
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = pack.previewPrimary.copy(alpha = 0.20f)
+                                                        ) {
+                                                            Text(
+                                                                text = "PACK 2",
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = pack.previewPrimary
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "${pack.subtitle} · ${packIcons.styleLabel}",
+                                                        fontSize = 11.sp,
+                                                        color = RedBoxTextSecondary
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.CheckCircle,
+                                                        contentDescription = "Selected",
+                                                        tint = pack.previewPrimary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // CORE & THEME PACK 1
                         SettingsCard {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5698,13 +7137,13 @@ private fun RedBoxSettingsMaterial(
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = "UI Theme — Theme Pack 1",
+                                            text = "Core & Theme Pack 1",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp,
                                             color = RedBoxTextPrimary
                                         )
                                         Text(
-                                            text = "Winter, Halloween, Autumn & Summer (Dark & Light)",
+                                            text = "Default, Liquid Glass v2.0, Winter, Halloween, Autumn & Summer",
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -5714,9 +7153,10 @@ private fun RedBoxSettingsMaterial(
                                 Spacer(Modifier.height(12.dp))
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    RedBoxThemePack.entries.forEach { pack ->
+                                    RedBoxThemePack.entries.filter { !it.isPack2 }.forEach { pack ->
                                         val isSelected = themePack == pack
                                         val swatchBg = if (darkTheme) pack.previewBgDark else pack.previewBgLight
+                                        val packIcons = redBoxThemeIconsFor(pack)
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -5734,7 +7174,6 @@ private fun RedBoxSettingsMaterial(
                                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                // Live dual-swatch preview tile
                                                 Box(
                                                     modifier = Modifier
                                                         .size(40.dp)
@@ -5742,24 +7181,14 @@ private fun RedBoxSettingsMaterial(
                                                         .background(swatchBg),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(12.dp)
-                                                                .clip(CircleShape)
-                                                                .background(pack.previewPrimary)
-                                                        )
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(12.dp)
-                                                                .clip(CircleShape)
-                                                                .background(pack.previewSecondary)
-                                                        )
-                                                    }
+                                                    Icon(
+                                                        imageVector = packIcons.emblem,
+                                                        contentDescription = null,
+                                                        tint = pack.previewPrimary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
                                                 }
-
                                                 Spacer(Modifier.width(12.dp))
-
                                                 Column(Modifier.weight(1f)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Text(
@@ -5788,7 +7217,6 @@ private fun RedBoxSettingsMaterial(
                                                         color = RedBoxTextSecondary
                                                     )
                                                 }
-
                                                 if (isSelected) {
                                                     Icon(
                                                         imageVector = Icons.Default.CheckCircle,
@@ -5804,14 +7232,43 @@ private fun RedBoxSettingsMaterial(
                             }
                         }
                     }
-                    "App & tools" -> {
+
+                    "Hub & Tools" -> {
                         SettingsCard {
                             SettingsRow(
-                                icon = Icons.Default.AutoAwesome,
+                                icon = Icons.Default.Campaign,
                                 iconTint = RedBoxCyan,
-                                title = "RedBox AI Assistant v2",
-                                subtitle = "1-tap Auto-Optimize, AI VM Builder & Crash Doctor",
+                                title = "News & Announcements",
+                                subtitle = "RedBox v2.0.0 updates & NativeBox partner spotlight",
+                                onClick = onOpenNewsHub
+                            )
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.Verified,
+                                iconTint = RedBoxStatusOnline,
+                                title = "RedBox Compatibility Database (RCD)",
+                                subtitle = "Browse verified Windows, Linux & Retro OS ratings + 1-tap presets",
+                                onClick = onOpenCompatibilityDb
+                            )
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.AutoAwesome,
+                                iconTint = RedBoxCrimson,
+                                title = "RedBox AI Assistant v3",
+                                subtitle = "QCOW2/IMG import tutorial, 1-tap Auto-Optimize & Crash Doctor",
                                 onClick = onOpenAiAssistant
+                            )
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.Download,
+                                iconTint = Color(0xFF00C875),
+                                title = "Download Manager (Turbo)",
+                                subtitle = if (RedBoxDownloadManager.activeDownloadCount > 0) {
+                                    "${RedBoxDownloadManager.activeDownloadCount} active · ${RedBoxDownloadManager.turboConnections}× multi-connection"
+                                } else {
+                                    "Manage ISO/app downloads, pause/resume & paste direct URLs"
+                                },
+                                onClick = { showDownloadManagerDialog = true }
                             )
                             SettingsDivider()
                             SettingsRow(
@@ -5822,6 +7279,26 @@ private fun RedBoxSettingsMaterial(
                                 onClick = onOpenReadinessLab
                             )
                             SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.NewReleases,
+                                iconTint = RedBoxAmber,
+                                title = "What's New in v2.0.0",
+                                subtitle = "View Master Edition highlights & RAM/GPU/NVMe/KVM fixes",
+                                onClick = { showWhatsNewDialog = true }
+                            )
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = Icons.Default.Star,
+                                iconTint = Color(0xFFFFC107),
+                                title = "Rate & Feedback (Google Play Store)",
+                                subtitle = "Leave a 5-star review or feature request on Google Play",
+                                onClick = { openPlayStoreRating() }
+                            )
+                        }
+                    }
+
+                    "System" -> {
+                        SettingsCard {
                             SettingsRow(
                                 icon = Icons.Default.FileUpload,
                                 iconTint = RedBoxCyan,
@@ -5839,25 +7316,10 @@ private fun RedBoxSettingsMaterial(
                             )
                             SettingsDivider()
                             SettingsRow(
-                                icon = Icons.Default.Favorite,
-                                iconTint = RedBoxCrimson,
-                                title = "Support RedBox (Donate)",
-                                subtitle = "Voluntary tip with PayPal — choose any amount",
-                                onClick = onDonate
-                            )
-                            SettingsDivider()
-                            SettingsRow(
                                 icon = Icons.Default.Refresh,
                                 title = "Check for updates",
                                 subtitle = "Installed version $installedVersion",
                                 onClick = { showUpdateDialog = true }
-                            )
-                            SettingsDivider()
-                            SettingsRow(
-                                icon = Icons.Default.AutoAwesome,
-                                title = "What's new",
-                                subtitle = "See the release notes",
-                                onClick = { showWhatsNewDialog = true }
                             )
                             SettingsDivider()
                             SettingsRow(
@@ -5882,14 +7344,87 @@ private fun RedBoxSettingsMaterial(
                             )
                             SettingsDivider()
                             SettingsRow(
+                                icon = Icons.Default.Security,
+                                iconTint = RedBoxCyan,
+                                title = "Ad privacy & consent options",
+                                subtitle = AdMobManager.lastConsentStatusMessage,
+                                onClick = { showAdPrivacyDialog = true }
+                            )
+                            SettingsDivider()
+                            SettingsRow(
                                 icon = Icons.Default.Info,
                                 title = "About RedBox",
-                                subtitle = "App information and credits",
+                                subtitle = "Version $installedVersion · QEMU 11.1.1 · RGE v3.0 GPU",
                                 onClick = { showAboutDialog = true }
                             )
                         }
                     }
+
                     else -> {
+                        // Rate & Feedback Google Play Store Featured Card
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            color = RedBoxCardBg,
+                            border = BorderStroke(1.dp, Color(0xFFFFC107).copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        modifier = Modifier.size(44.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFFFC107).copy(alpha = 0.16f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFFC107),
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Rate & Feedback on Google Play",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = RedBoxTextPrimary
+                                        )
+                                        Text(
+                                            text = "Your review helps grow RedBox PC Emulator!",
+                                            fontSize = 11.sp,
+                                            color = RedBoxTextSecondary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Enjoying RedBox v2.0.0? Share your rating, device compatibility notes, or feature ideas directly on Google Play Store.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Button(
+                                    onClick = { openPlayStoreRating() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFFFC107),
+                                        contentColor = Color.Black
+                                    )
+                                ) {
+                                    Icon(Icons.Default.RateReview, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Rate & Send Feedback on Play Store", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(22.dp),
@@ -6138,8 +7673,8 @@ private fun validateVMForStart(vm: VMModel): String? {
         return "VM name is required."
     }
 
-    val ramMb = vm.ram.filter { it.isDigit() }.toIntOrNull()
-    if (ramMb == null || ramMb <= 0) {
+    val ramMb = RedBoxMemoryGuard.parseRamMb(vm.ram, fallbackMb = 0)
+    if (ramMb <= 0) {
         return "Select a valid RAM amount before starting the VM."
     }
 

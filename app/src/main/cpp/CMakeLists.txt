@@ -42,10 +42,22 @@ find_library(
         jnigraphics
 )
 
+find_library(
+        egl-lib
+        EGL
+)
+
+find_library(
+        glesv3-lib
+        GLESv3
+)
+
 target_link_libraries(
         ${CMAKE_PROJECT_NAME}
         ${log-lib}
         ${android-lib}
         ${jnigraphics-lib}
+        ${egl-lib}
+        ${glesv3-lib}
         dl
 )

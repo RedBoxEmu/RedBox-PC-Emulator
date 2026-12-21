@@ -36,6 +36,32 @@
     java.lang.Object readResolve();
 }
 
-# 6. Compose runtime and general reflection preservation
+# 6. Google Mobile Ads (AdMob) & UMP Consent SDK
+-keep class com.google.android.gms.ads.** { *; }
+-keep class com.google.android.ump.** { *; }
+-dontwarn com.google.android.gms.ads.**
+-dontwarn com.google.android.ump.**
+
+# 7. Compose runtime and general reflection preservation
 -dontwarn androidx.compose.**
 -dontwarn kotlin.**
+
+# 8. AndroidX WorkManager, Room, SQLite & App Startup (R8 Full Mode safety)
+# Room instantiates generated *_Impl database classes (such as WorkDatabase_Impl) via reflection.
+# Preserving the zero-argument constructor prevents InstantiationException under AGP 9 / R8 Full Mode.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    <init>();
+}
+-keep class * extends androidx.work.ListenableWorker {
+    <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.work.InputMerger {
+    <init>();
+}
+-keep class * implements androidx.startup.Initializer {
+    <init>();
+}

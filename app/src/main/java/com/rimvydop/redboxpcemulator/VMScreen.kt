@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
+import com.rimvydop.redboxpcemulator.rge.RgeShaderMode
 import com.rimvydop.redboxpcemulator.ui.theme.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -83,6 +86,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +107,8 @@ private class RedBoxTouchTracker {
     var lastMoveSendMs: Long = 0L
     var virtualCursorX: Float = 16384f
     var virtualCursorY: Float = 16384f
+    var physicalMouseLastX: Float = Float.NaN
+    var physicalMouseLastY: Float = Float.NaN
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -112,8 +120,25 @@ fun VMScreen(
     rgeLiveFps: Int = 0,
     rgeGuestWidth: Int = 0,
     rgeGuestHeight: Int = 0,
+    rgeGpuActive: Boolean = false,
+    rgeGpuName: String = "",
+    rgeGpuSwapCount: Long = 0L,
+    effectiveRamMb: Int = 0,
+    effectiveTcgMb: Int = 0,
+    below4gMb: Int = 0,
+    above4gMb: Int = 0,
+    ramClamped: Boolean = false,
     batteryTempTenths: Int = 0,
     thermalStatus: Int = 0,
+    isInPipMode: Boolean = false,
+    isExternalDisplayActive: Boolean = false,
+    isAirViewActive: Boolean = false,
+    isVmPaused: Boolean = false,
+    isSandboxSession: Boolean = false,
+    liveSnapshots: List<VmSnapshotEntry> = emptyList(),
+    liveSnapshotsMessage: String = "",
+    liveMonitorOutput: String = "",
+    onThumbnailSaved: () -> Unit = {},
     onChangePrimaryIso: () -> Unit = {},
     onEjectPrimaryIso: () -> Unit = {},
     onChangeDriverIso: () -> Unit = {},
@@ -165,6 +190,89 @@ fun VMScreen(
     var liveLogsText by remember { mutableStateOf("Loading live VM logs...") }
     var activeSurfaceView by remember { mutableStateOf<SurfaceView?>(null) }
 
+    // v2.0.0 Milestone 1: Live Snapshots Manager & QEMU Monitor Console
+    var showSnapshotsDialog by remember { mutableStateOf(false) }
+    var newSnapshotName by remember { mutableStateOf("clean_state") }
+    var showMonitorDialog by remember { mutableStateOf(false) }
+    var monitorCommandInput by remember { mutableStateOf("") }
+
+    // v2.0.0 Milestone 2: RGE v3.0 GPU Shaders, Live Thumbnails & Built-in MP4 Recorder
+    var selectedShaderMode by remember { mutableStateOf(RgeShaderMode.STANDARD) }
+    var rgeGpuToggleEnabled by remember { mutableStateOf(true) }
+    val screenRecorder = remember(redBoxContext) { RedBoxScreenRecorder(redBoxContext) }
+    var isRecordingVideo by remember { mutableStateOf(false) }
+    var recordingElapsedSec by remember { mutableStateOf(0L) }
+
+    fun applyShaderMode(mode: RgeShaderMode) {
+        selectedShaderMode = mode
+        if (vm.graphicsEngine == "RGE") {
+            redBoxActivity?.setRgeShaderMode(mode.id)
+        }
+        Toast.makeText(redBoxContext, "Display shader: ${mode.label}", Toast.LENGTH_SHORT).show()
+    }
+
+    fun toggleVideoRecording() {
+        if (isRecordingVideo) {
+            screenRecorder.stop()
+            Toast.makeText(redBoxContext, "Finalizing MP4 video...", Toast.LENGTH_SHORT).show()
+        } else {
+            val started = screenRecorder.start(
+                surfaceView = activeSurfaceView,
+                vmName = vm.name,
+                onTickSeconds = { sec -> recordingElapsedSec = sec },
+                onFinished = { ok, info ->
+                    isRecordingVideo = false
+                    recordingElapsedSec = 0L
+                    Toast.makeText(
+                        redBoxContext,
+                        if (ok) "MP4 saved: $info" else "Recording error: $info",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+            if (started) {
+                isRecordingVideo = true
+                recordingElapsedSec = 0L
+                Toast.makeText(redBoxContext, "Recording HD MP4 started", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // v2.0.0 Milestone 3: Portal & AirView Dialog + Physical Mouse Capture
+    var showPortalDialog by remember { mutableStateOf(false) }
+    var pointerCaptureEnabled by remember { mutableStateOf(false) }
+
+    // Auto-capture a live desktop thumbnail shortly after VM screen opens & on screen exit
+    LaunchedEffect(activeSurfaceView, vm.name) {
+        val sv = activeSurfaceView ?: return@LaunchedEffect
+        delay(5_000L)
+        RedBoxThumbnailStore.captureFromSurfaceView(redBoxContext, sv, vm.name, onThumbnailSaved)
+    }
+
+    // RedBox v0.2.1 - increments whenever the user requests a display refresh.
+    var displayRefreshRequest by remember {
+        mutableStateOf(0)
+    }
+
+    // Reclaim local display surface when exiting External Monitor Desktop Mode
+    var wasExternalDisplayActive by remember { mutableStateOf(false) }
+    LaunchedEffect(isExternalDisplayActive) {
+        if (wasExternalDisplayActive && !isExternalDisplayActive) {
+            displayRefreshRequest++
+        }
+        wasExternalDisplayActive = isExternalDisplayActive
+    }
+
+    DisposableEffect(vm.name) {
+        onDispose {
+            redBoxActivity?.attachPortalSurfaceView(null)
+            RedBoxThumbnailStore.captureFromSurfaceView(redBoxContext, activeSurfaceView, vm.name, onThumbnailSaved)
+            if (screenRecorder.isRecording) {
+                screenRecorder.stop()
+            }
+        }
+    }
+
     fun refreshLiveLogs() {
         liveLogsText = "Refreshing logs..."
         scope.launch {
@@ -192,11 +300,6 @@ fun VMScreen(
         VmToolbarConfigStore.save(redBoxContext, updated)
     }
 
-    // RedBox v0.2.1 - increments whenever the user requests a display refresh.
-    var displayRefreshRequest by remember {
-        mutableStateOf(0)
-    }
-
     var preferredDisplayFps by remember { mutableStateOf(0) }
     var showFpsMenu by remember { mutableStateOf(false) }
     var showShutdownConfirmation by remember { mutableStateOf(false) }
@@ -211,8 +314,85 @@ fun VMScreen(
     var crtFilterMode by remember { mutableStateOf("Off") }
     var showCrtMenu by remember { mutableStateOf(false) }
 
-    // v1.4.2: Non-state touch tracker eliminates Compose recompositions on touch/drag
+    // v1.4.2 / v2.0.0: Non-state trackers eliminate Compose recompositions during high-rate OTG mouse & touch input
     val touchTracker = remember { RedBoxTouchTracker() }
+    val physicalMouseButtonTracker = remember { MouseButtonBitmaskTracker() }
+    val physicalDeltaAccumulator = remember { SubPixelDeltaAccumulator() }
+    val touchDeltaAccumulator = remember { SubPixelDeltaAccumulator() }
+
+    // v2.0.0 Final: Persisted separate Touch vs Physical OTG Mouse sensitivity/DPI, button mapping & live audio controls
+    var inputSettings by remember {
+        mutableStateOf(RedBoxInputSettingsStore.load(redBoxContext))
+    }
+    var hasPhysicalMouseConnected by remember {
+        mutableStateOf(PhysicalInputHelper.hasConnectedPhysicalMouse())
+    }
+    var hasPhysicalKeyboardConnected by remember {
+        mutableStateOf(PhysicalInputHelper.hasConnectedPhysicalKeyboard())
+    }
+
+    fun updateInputSettings(updated: RedBoxInputSettings) {
+        inputSettings = updated
+        RedBoxInputSettingsStore.save(redBoxContext, updated)
+        redBoxActivity?.volumeKeysAsMouseButtons = updated.volumeKeysAsMouseButtons
+        redBoxActivity?.setRedBoxAudioVolume(updated.effectiveAudioGain)
+    }
+
+    fun dispatchMappedPhysicalButton(rawQemuButton: Int, down: Boolean) {
+        val actions = MouseButtonBitmaskTracker.mapRawButtonAction(
+            rawQemuButton = rawQemuButton,
+            down = down,
+            rightMapping = inputSettings.rightClickMapping,
+            middleMapping = inputSettings.middleClickMapping
+        )
+        actions.forEach { action ->
+            when (action) {
+                is MappedMouseAction.Button ->
+                    redBoxActivity?.sendRedBoxMouseButton(action.qemuButton, action.down)
+                MappedMouseAction.DoubleLeftClick ->
+                    redBoxActivity?.doubleClickRedBoxMouse()
+                MappedMouseAction.ToggleCursorLock -> {
+                    pointerCaptureEnabled = !pointerCaptureEnabled
+                    Toast.makeText(
+                        redBoxContext,
+                        if (pointerCaptureEnabled) "Cursor Locked (1:1 Raw) · Press Ctrl+Alt to release"
+                        else "Cursor Lock released",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(inputSettings.volumeKeysAsMouseButtons, inputSettings.effectiveAudioGain) {
+        redBoxActivity?.volumeKeysAsMouseButtons = inputSettings.volumeKeysAsMouseButtons
+        redBoxActivity?.setRedBoxAudioVolume(inputSettings.effectiveAudioGain)
+    }
+
+    LaunchedEffect(pointerCaptureEnabled) {
+        redBoxActivity?.pointerCaptureActive = pointerCaptureEnabled
+    }
+
+    LaunchedEffect(showRuntimeSettings) {
+        if (showRuntimeSettings) {
+            hasPhysicalMouseConnected = PhysicalInputHelper.hasConnectedPhysicalMouse()
+            hasPhysicalKeyboardConnected = PhysicalInputHelper.hasConnectedPhysicalKeyboard()
+        }
+    }
+
+    DisposableEffect(redBoxActivity) {
+        redBoxActivity?.onRequestReleasePointerCapture = {
+            pointerCaptureEnabled = false
+            Toast.makeText(redBoxContext, "Cursor Lock released (Ctrl+Alt)", Toast.LENGTH_SHORT).show()
+        }
+        onDispose {
+            redBoxActivity?.pointerCaptureActive = false
+            redBoxActivity?.onRequestReleasePointerCapture = null
+            physicalMouseButtonTracker.releaseAll().forEach { (btn, down) ->
+                redBoxActivity?.sendRedBoxMouseButton(btn, down)
+            }
+        }
+    }
 
     // v1.4.0: Direct Touch (usb-tablet), Special Keys Bar & Display Scaling
     var directTouchMode by remember(vm.pointerMode) { mutableStateOf(vm.pointerMode == "Tablet") }
@@ -263,10 +443,6 @@ fun VMScreen(
         mutableStateOf(true)
     }
 
-    var mouseSensitivity by remember {
-        mutableStateOf(1.0f)
-    }
-
     /*
      * Mouse v4 - Stage 1
      *
@@ -288,6 +464,17 @@ fun VMScreen(
      * This is safer for SDL/QEMU because its native display connection
      * remains attached to one Surface for the whole VM session.
      */
+    // Keep the screen awake while an interactive VM session is visible (especially for RGE mode
+    // and long Windows/Linux installs) without relying on a special-use foreground service.
+    DisposableEffect(view) {
+        val activity = view.context as? Activity
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     DisposableEffect(isFullscreen, view) {
         val activity = view.context as? Activity
         val window = activity?.window
@@ -372,39 +559,334 @@ fun VMScreen(
                             }
                         )
                         Text("Sound: ${vm.soundCard}")
+                        val usesVirgl3D = vm.threeDAcceleration &&
+                            (vm.displayAdapter == "VirtIO VGA" || vm.displayAdapter == "VirtIO GPU (PCI)")
+                        if (vm.graphicsEngine == "RGE" && !usesVirgl3D) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "RGE v3.0 GPU Engine (GLES 3.0)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = if (rgeGpuActive && rgeGpuName.isNotBlank()) "Active: $rgeGpuName"
+                                        else if (rgeGpuToggleEnabled) "Hardware dirty-rect GPU & shaders"
+                                        else "Using NEON CPU fallback",
+                                        fontSize = 11.sp,
+                                        color = RedBoxTextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = rgeGpuToggleEnabled,
+                                    onCheckedChange = { enabled ->
+                                        rgeGpuToggleEnabled = enabled
+                                        redBoxActivity?.setRgeGpuEnabled(enabled)
+                                    }
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = RedBoxDivider)
+                        Spacer(modifier = Modifier.height(10.dp))
 
+                        // Live Audio Controls (v2.0 Low-Latency FastTrack Audio)
                         Text(
-                            text = "Mouse sensitivity",
-                            fontWeight = FontWeight.SemiBold
+                            text = "Audio Output (48 kHz Low-Latency)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = RedBoxCyan
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            listOf(
-                                "Low" to 0.6f,
-                                "Normal" to 1.0f,
-                                "High" to 1.6f
-                            ).forEach { (label, value) ->
-                                if (mouseSensitivity == value) {
+                            Text(
+                                text = if (inputSettings.audioMuted) "VM Audio Muted"
+                                else "Volume: ${(inputSettings.audioVolume * 100).toInt()}%",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Mute", fontSize = 11.5.sp, color = RedBoxTextSecondary)
+                                Spacer(Modifier.width(6.dp))
+                                Switch(
+                                    checked = inputSettings.audioMuted,
+                                    onCheckedChange = { muted ->
+                                        updateInputSettings(inputSettings.copy(audioMuted = muted))
+                                    }
+                                )
+                            }
+                        }
+                        Slider(
+                            value = inputSettings.audioVolume,
+                            onValueChange = { vol ->
+                                updateInputSettings(inputSettings.copy(audioVolume = vol, audioMuted = false))
+                            },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = RedBoxDivider)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // OTG + Physical Mouse & Keyboard Support (RedBox 2.0)
+                        Text(
+                            text = "OTG + Physical Mouse & Keyboard",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = RedBoxCyan
+                        )
+                        Text(
+                            text = "Mouse: ${if (hasPhysicalMouseConnected) "Connected" else "Not detected"} · Keyboard: ${if (hasPhysicalKeyboardConnected) "Connected" else "Not detected"}",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Cursor Locking for Fullscreen Games
+                        Button(
+                            onClick = {
+                                pointerCaptureEnabled = !pointerCaptureEnabled
+                                if (pointerCaptureEnabled) {
+                                    showRuntimeSettings = false
+                                }
+                                Toast.makeText(
+                                    redBoxContext,
+                                    if (pointerCaptureEnabled) "Cursor Locked (1:1 Raw) · Press Ctrl+Alt to release"
+                                    else "Cursor Lock released",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (pointerCaptureEnabled) RedBoxCrimson else RedBoxCyan,
+                                contentColor = if (pointerCaptureEnabled) Color.White else Color.Black
+                            )
+                        ) {
+                            Text(
+                                text = if (pointerCaptureEnabled) "Unlock Cursor (Locked · Ctrl+Alt)"
+                                else "Lock Cursor for Fullscreen Games",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Relative mouse input", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                Text(
+                                    "Send raw delta motion (FPS games & 3D viewports)",
+                                    fontSize = 10.5.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = inputSettings.relativeMouseMode,
+                                onCheckedChange = { rel ->
+                                    updateInputSettings(inputSettings.copy(relativeMouseMode = rel))
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = String.format(
+                                java.util.Locale.US,
+                                "Physical Mouse Sensitivity: %.2f× (Effective %.2f×)",
+                                inputSettings.physicalMouseSensitivity,
+                                inputSettings.effectivePhysicalMouseScale
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Slider(
+                            value = inputSettings.physicalMouseSensitivity,
+                            onValueChange = { value ->
+                                updateInputSettings(inputSettings.copy(physicalMouseSensitivity = value))
+                            },
+                            valueRange = 0.25f..2.5f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text(
+                            text = "Physical Mouse DPI Scaling (${inputSettings.physicalMouseDpi} DPI)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            RedBoxInputSettings.DPI_PRESETS.forEach { dpi ->
+                                val selected = inputSettings.physicalMouseDpi == dpi
+                                if (selected) {
                                     Button(
-                                        onClick = { mouseSensitivity = value },
-                                        modifier = Modifier.weight(1f)
+                                        onClick = { updateInputSettings(inputSettings.copy(physicalMouseDpi = dpi)) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
-                                        Text(label, fontSize = 11.sp)
+                                        Text("$dpi", fontSize = 11.sp)
                                     }
                                 } else {
                                     OutlinedButton(
-                                        onClick = { mouseSensitivity = value },
-                                        modifier = Modifier.weight(1f)
+                                        onClick = { updateInputSettings(inputSettings.copy(physicalMouseDpi = dpi)) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
-                                        Text(label, fontSize = 11.sp)
+                                        Text("$dpi", fontSize = 11.sp)
                                     }
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Right-click mapping",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MouseRightClickMapping.entries.forEach { mode ->
+                                val selected = inputSettings.rightClickMapping == mode
+                                if (selected) {
+                                    Button(
+                                        onClick = { updateInputSettings(inputSettings.copy(rightClickMapping = mode)) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            if (mode == MouseRightClickMapping.RIGHT_CLICK) "Right Click" else "Swap L/R",
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { updateInputSettings(inputSettings.copy(rightClickMapping = mode)) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            if (mode == MouseRightClickMapping.RIGHT_CLICK) "Right Click" else "Swap L/R",
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Middle-click mapping",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(
+                                MouseMiddleClickMapping.MIDDLE_CLICK to "Middle",
+                                MouseMiddleClickMapping.DOUBLE_LEFT_CLICK to "2× Left",
+                                MouseMiddleClickMapping.RIGHT_CLICK to "Right",
+                                MouseMiddleClickMapping.TOGGLE_CURSOR_LOCK to "Lock Cursor"
+                            ).forEach { (mode, shortLabel) ->
+                                val selected = inputSettings.middleClickMapping == mode
+                                if (selected) {
+                                    Button(
+                                        onClick = { updateInputSettings(inputSettings.copy(middleClickMapping = mode)) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(shortLabel, fontSize = 10.5.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { updateInputSettings(inputSettings.copy(middleClickMapping = mode)) },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(shortLabel, fontSize = 10.5.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Invert scroll wheel", fontSize = 12.sp)
+                            Switch(
+                                checked = inputSettings.invertScrollWheel,
+                                onCheckedChange = { inv ->
+                                    updateInputSettings(inputSettings.copy(invertScrollWheel = inv))
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Volume keys = Left/Right click", fontSize = 12.sp)
+                                Text(
+                                    "Turn off to use Volume buttons for audio",
+                                    fontSize = 10.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = inputSettings.volumeKeysAsMouseButtons,
+                                onCheckedChange = { volMouse ->
+                                    updateInputSettings(inputSettings.copy(volumeKeysAsMouseButtons = volMouse))
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = RedBoxDivider)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = String.format(
+                                java.util.Locale.US,
+                                "Touch / Trackpad Sensitivity: %.2f×",
+                                inputSettings.touchSensitivity
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp
+                        )
+                        Slider(
+                            value = inputSettings.touchSensitivity,
+                            onValueChange = { value ->
+                                updateInputSettings(inputSettings.copy(touchSensitivity = value))
+                            },
+                            valueRange = 0.4f..2.5f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
@@ -713,9 +1195,9 @@ fun VMScreen(
                         }
 
                         Text(
-                            text = "Changes are saved to your VM profile immediately. Restart the VM to boot or access the newly attached disc inside the guest.",
+                            text = "v2.0 Live Hot-Swap: Primary CD-ROM (CD-ROM 1) swaps live via QMP without restarting the VM!",
                             fontSize = 11.sp,
-                            color = RedBoxTextSecondary
+                            color = RedBoxCyan
                         )
                     }
                 },
@@ -790,6 +1272,362 @@ fun VMScreen(
                         }
                     ) {
                         Text("Clear", color = RedBoxCrimson)
+                    }
+                }
+            )
+        }
+
+        if (showSnapshotsDialog) {
+            AlertDialog(
+                onDismissRequest = { showSnapshotsDialog = false },
+                containerColor = RedBoxSurface,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Bookmarks, contentDescription = null, tint = RedBoxCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("VM Snapshots (QCOW2)", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Save & instantly restore your booted VM state. Requires a QCOW2 (.qcow2) disk image.",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newSnapshotName,
+                                onValueChange = { newSnapshotName = it.take(32) },
+                                label = { Text("Snapshot name", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    redBoxActivity?.saveVmSnapshot(newSnapshotName)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                            ) {
+                                Text("Save", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+
+                        if (liveSnapshotsMessage.isNotBlank()) {
+                            Text(
+                                text = liveSnapshotsMessage,
+                                fontSize = 11.sp,
+                                color = RedBoxCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (liveSnapshots.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = RedBoxSurfaceElevated,
+                                border = BorderStroke(1.dp, RedBoxCardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "No saved snapshots found yet. Tap Save above to capture the current VM state.",
+                                    fontSize = 12.sp,
+                                    color = RedBoxTextSecondary,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            liveSnapshots.forEach { snap ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = RedBoxSurfaceElevated,
+                                    border = BorderStroke(1.dp, RedBoxCardBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = snap.tag,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = RedBoxTextPrimary
+                                            )
+                                            Text(
+                                                text = "${snap.vmSize} • ${snap.date}",
+                                                fontSize = 10.sp,
+                                                color = RedBoxTextSecondary
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                redBoxActivity?.loadVmSnapshot(snap.tag)
+                                                showSnapshotsDialog = false
+                                            }
+                                        ) {
+                                            Text("Load", color = RedBoxCyan, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        }
+                                        IconButton(
+                                            onClick = { redBoxActivity?.deleteVmSnapshot(snap.tag) },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                contentDescription = "Delete snapshot",
+                                                tint = RedBoxCrimson,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSnapshotsDialog = false }) {
+                        Text("Close")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { redBoxActivity?.requestVmSnapshots() }) {
+                        Text("Refresh", color = RedBoxCyan)
+                    }
+                }
+            )
+        }
+
+        if (showPortalDialog) {
+            val guestUrl = redBoxActivity?.portalGuestUrl() ?: "http://10.0.2.2:8787"
+            val airUrl = redBoxActivity?.portalAirViewUrl() ?: "http://127.0.0.1:8787/airview"
+            AlertDialog(
+                onDismissRequest = { showPortalDialog = false },
+                containerColor = RedBoxSurface,
+                shape = RoundedCornerShape(22.dp),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Hub, contentDescription = null, tint = RedBoxCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Portal, Clipboard & AirView", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Open this URL in any browser inside Windows or Linux for instant drag-and-drop file sharing & two-way Android clipboard sync:",
+                            fontSize = 11.sp,
+                            color = RedBoxTextSecondary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RedBoxSurfaceElevated,
+                            border = BorderStroke(1.dp, RedBoxCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = guestUrl,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = RedBoxCyan
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = redBoxContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("RedBox Portal URL", guestUrl))
+                                            Toast.makeText(redBoxContext, "Copied $guestUrl", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Copy URL", fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            redBoxActivity?.typeRedBoxText(guestUrl)
+                                            showPortalDialog = false
+                                            Toast.makeText(redBoxContext, "Typed Portal URL into VM", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                                    ) {
+                                        Text("Type in VM", fontSize = 11.sp, color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = RedBoxDivider)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("AirView Wi-Fi Live Stream", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = RedBoxTextPrimary)
+                                Text(
+                                    "Watch this VM live on any laptop, tablet, or TV browser on the same Wi-Fi.",
+                                    fontSize = 11.sp,
+                                    color = RedBoxTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = isAirViewActive,
+                                onCheckedChange = { enabled ->
+                                    redBoxActivity?.setAirViewStreaming(enabled)
+                                }
+                            )
+                        }
+
+                        if (isAirViewActive) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = RedBoxStatusOnline.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, RedBoxStatusOnline.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = airUrl,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RedBoxStatusOnline,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val cm = redBoxContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("RedBox AirView URL", airUrl))
+                                            Toast.makeText(redBoxContext, "Copied AirView URL", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Text("Copy", fontSize = 11.sp, color = RedBoxStatusOnline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showPortalDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        if (showMonitorDialog) {
+            AlertDialog(
+                onDismissRequest = { showMonitorDialog = false },
+                containerColor = RedBoxSurface,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Code, contentDescription = null, tint = RedBoxCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("QEMU Monitor (HMP)", fontWeight = FontWeight.Bold, color = RedBoxTextPrimary)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("info status", "info snapshots", "info block", "info network", "info cpus").forEach { presetCmd ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = RedBoxSurfaceElevated,
+                                    border = BorderStroke(1.dp, RedBoxCardBorder),
+                                    modifier = Modifier.clickable {
+                                        monitorCommandInput = presetCmd
+                                        redBoxActivity?.runQemuMonitorCommand(presetCmd)
+                                    }
+                                ) {
+                                    Text(
+                                        text = presetCmd,
+                                        fontSize = 10.sp,
+                                        color = RedBoxCyan,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = monitorCommandInput,
+                                onValueChange = { monitorCommandInput = it.take(180) },
+                                placeholder = { Text("Enter HMP command...", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    if (monitorCommandInput.isNotBlank()) {
+                                        redBoxActivity?.runQemuMonitorCommand(monitorCommandInput)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                            ) {
+                                Text("Run", fontSize = 11.sp, color = Color.White)
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RedBoxTerminalBg,
+                            border = BorderStroke(1.dp, RedBoxCardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(250.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = liveMonitorOutput,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    color = RedBoxTerminalText
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showMonitorDialog = false }) {
+                        Text("Close")
                     }
                 }
             )
@@ -952,12 +1790,29 @@ fun VMScreen(
                         touchAreaHeight = sz.height.coerceAtLeast(1).toFloat()
                     }
                 ) {
+                    val usesVirgl3D = vm.threeDAcceleration &&
+                        (vm.displayAdapter == "VirtIO VGA" || vm.displayAdapter == "VirtIO GPU (PCI)")
                     VMDisplay(
                         refreshRequest = displayRefreshRequest,
                         preferredFrameRate = preferredDisplayFps,
-                        isRge = vm.graphicsEngine == "RGE",
+                        isRge = vm.graphicsEngine == "RGE" && !usesVirgl3D,
+                        pointerCaptureEnabled = pointerCaptureEnabled,
+                        inputSettings = inputSettings,
+                        onPointerCaptureChanged = { captured ->
+                            pointerCaptureEnabled = captured
+                        },
+                        onTogglePointerCapture = {
+                            pointerCaptureEnabled = !pointerCaptureEnabled
+                            Toast.makeText(
+                                redBoxContext,
+                                if (pointerCaptureEnabled) "Cursor Locked (1:1 Raw) · Press Ctrl+Alt to release"
+                                else "Cursor Lock released",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
                         onSurfaceViewReady = { sv ->
                             activeSurfaceView = sv
+                            redBoxActivity?.attachPortalSurfaceView(sv)
                         },
                         modifier = Modifier.fillMaxSize(),
                         onSurfaceReady = {
@@ -974,8 +1829,20 @@ fun VMScreen(
                         }
                     )
 
+                    // When RGE v3.0 GPU is active, shaders run directly in GLSL 300 es on Adreno/Mali!
+                    // Keep the lightweight Compose overlay only for SDL2 or NEON CPU fallback.
+                    val fallbackOverlayMode = if (vm.graphicsEngine == "RGE" && rgeGpuActive) {
+                        "Off"
+                    } else {
+                        when (selectedShaderMode) {
+                            RgeShaderMode.CRT_SCANLINES -> "CRT Scanlines"
+                            RgeShaderMode.WARM_AMBER -> "Warm Amber"
+                            RgeShaderMode.RETRO_GREEN -> "Retro Green"
+                            else -> crtFilterMode
+                        }
+                    }
                     RedBoxRetroDisplayOverlay(
-                        filterMode = crtFilterMode,
+                        filterMode = fallbackOverlayMode,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -986,11 +1853,152 @@ fun VMScreen(
                      * - Works cleanly with single lean usb-tablet (both Direct Touch & Trackpad modes!)
                      * - 2-finger tap triggers Right Click in both modes
                      */
+                    val latestInputSettings = androidx.compose.runtime.rememberUpdatedState(inputSettings)
+                    val latestTouchAreaWidth = androidx.compose.runtime.rememberUpdatedState(touchAreaWidth)
+                    val latestTouchAreaHeight = androidx.compose.runtime.rememberUpdatedState(touchAreaHeight)
                     if (mouseModeEnabled) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .pointerInput(redBoxActivity) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val pe = awaitPointerEvent()
+                                            val first = pe.changes.firstOrNull() ?: continue
+                                            if (first.type != PointerType.Mouse) continue
+                                            val curSettings = latestInputSettings.value
+                                            when (pe.type) {
+                                                PointerEventType.Enter -> {
+                                                    touchTracker.physicalMouseLastX = first.position.x
+                                                    touchTracker.physicalMouseLastY = first.position.y
+                                                    physicalDeltaAccumulator.reset()
+                                                }
+                                                PointerEventType.Exit -> {
+                                                    touchTracker.physicalMouseLastX = Float.NaN
+                                                    touchTracker.physicalMouseLastY = Float.NaN
+                                                    physicalDeltaAccumulator.reset()
+                                                }
+                                                PointerEventType.Move -> {
+                                                    if (!first.pressed) {
+                                                        val pos = first.position
+                                                        if (curSettings.relativeMouseMode) {
+                                                            if (!touchTracker.physicalMouseLastX.isNaN() && !touchTracker.physicalMouseLastY.isNaN()) {
+                                                                val (dx, dy) = physicalDeltaAccumulator.accumulate(
+                                                                    rawDx = pos.x - touchTracker.physicalMouseLastX,
+                                                                    rawDy = pos.y - touchTracker.physicalMouseLastY,
+                                                                    scale = curSettings.effectivePhysicalMouseScale
+                                                                )
+                                                                if (dx != 0 || dy != 0) {
+                                                                    redBoxActivity?.moveRedBoxMouseRaw(dx, dy)
+                                                                }
+                                                            }
+                                                            touchTracker.physicalMouseLastX = pos.x
+                                                            touchTracker.physicalMouseLastY = pos.y
+                                                        } else {
+                                                            val w = latestTouchAreaWidth.value.coerceAtLeast(1f)
+                                                            val h = latestTouchAreaHeight.value.coerceAtLeast(1f)
+                                                            val normX = ((pos.x / w) * 32767f).toInt().coerceIn(0, 32767)
+                                                            val normY = ((pos.y / h) * 32767f).toInt().coerceIn(0, 32767)
+                                                            redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
+                                                        }
+                                                    }
+                                                }
+                                                PointerEventType.Scroll -> {
+                                                    // Compose scrollDelta.y is positive when scrolling down; invert to match Android AXIS_VSCROLL (+ = up)
+                                                    val vTicks = MouseButtonBitmaskTracker.computeScrollTicks(
+                                                        axisValue = -first.scrollDelta.y,
+                                                        inverted = curSettings.invertScrollWheel
+                                                    )
+                                                    val hTicks = MouseButtonBitmaskTracker.computeScrollTicks(
+                                                        axisValue = first.scrollDelta.x,
+                                                        inverted = curSettings.invertScrollWheel
+                                                    )
+                                                    if (vTicks != 0 || hTicks != 0) {
+                                                        redBoxActivity?.sendRedBoxMouseScroll(vTicks, hTicks)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 .pointerInteropFilter { event ->
+                                    // ========================================================
+                                    // RedBox v2.0 Dedicated Physical OTG / Bluetooth Mouse Path
+                                    // Handles Left, Right, Middle, Side Back/Forward, Scroll,
+                                    // Relative vs Absolute motion, and DPI scaling separately
+                                    // from touchscreen fingers!
+                                    // ========================================================
+                                    if (PhysicalInputHelper.isPhysicalMouseEvent(event)) {
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_SCROLL -> {
+                                                val vTicks = MouseButtonBitmaskTracker.computeScrollTicks(
+                                                    axisValue = event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                                                    inverted = inputSettings.invertScrollWheel
+                                                )
+                                                val hTicks = MouseButtonBitmaskTracker.computeScrollTicks(
+                                                    axisValue = event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                                                    inverted = inputSettings.invertScrollWheel
+                                                )
+                                                if (vTicks != 0 || hTicks != 0) {
+                                                    redBoxActivity?.sendRedBoxMouseScroll(vTicks, hTicks)
+                                                }
+                                                return@pointerInteropFilter true
+                                            }
+                                            MotionEvent.ACTION_HOVER_ENTER -> {
+                                                touchTracker.physicalMouseLastX = event.x
+                                                touchTracker.physicalMouseLastY = event.y
+                                                physicalDeltaAccumulator.reset()
+                                                return@pointerInteropFilter true
+                                            }
+                                            MotionEvent.ACTION_HOVER_EXIT -> {
+                                                touchTracker.physicalMouseLastX = Float.NaN
+                                                touchTracker.physicalMouseLastY = Float.NaN
+                                                physicalDeltaAccumulator.reset()
+                                                return@pointerInteropFilter true
+                                            }
+                                            else -> {
+                                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                                if (pointerCaptureEnabled && activeSurfaceView?.hasPointerCapture() == false) {
+                                                    try {
+                                                        activeSurfaceView?.requestFocus()
+                                                        activeSurfaceView?.requestPointerCapture()
+                                                    } catch (_: Throwable) {
+                                                    }
+                                                }
+                                                if (inputSettings.relativeMouseMode) {
+                                                    if (!touchTracker.physicalMouseLastX.isNaN() && !touchTracker.physicalMouseLastY.isNaN()) {
+                                                        val (dx, dy) = physicalDeltaAccumulator.accumulate(
+                                                            rawDx = event.x - touchTracker.physicalMouseLastX,
+                                                            rawDy = event.y - touchTracker.physicalMouseLastY,
+                                                            scale = inputSettings.effectivePhysicalMouseScale
+                                                        )
+                                                        if (dx != 0 || dy != 0) {
+                                                            redBoxActivity?.moveRedBoxMouseRaw(dx, dy)
+                                                        }
+                                                    }
+                                                    touchTracker.physicalMouseLastX = event.x
+                                                    touchTracker.physicalMouseLastY = event.y
+                                                } else {
+                                                    val normX = ((event.x / touchAreaWidth) * 32767f).toInt().coerceIn(0, 32767)
+                                                    val normY = ((event.y / touchAreaHeight) * 32767f).toInt().coerceIn(0, 32767)
+                                                    redBoxActivity?.moveRedBoxMouseAbsolute(normX, normY)
+                                                }
+
+                                                physicalMouseButtonTracker.update(
+                                                    buttonState = event.buttonState,
+                                                    actionMasked = event.actionMasked,
+                                                    actionButton = event.actionButton
+                                                ).forEach { (rawBtn, down) ->
+                                                    dispatchMappedPhysicalButton(rawBtn, down)
+                                                }
+                                                return@pointerInteropFilter true
+                                            }
+                                        }
+                                    }
+
+                                    // ========================================================
+                                    // Touchscreen Finger Path (separate Touch Sensitivity)
+                                    // ========================================================
                                     if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 2) {
                                         if (touchTracker.directTouchButtonHeld) {
                                             redBoxActivity?.sendRedBoxMouseButton(0, false)
@@ -1003,7 +2011,7 @@ fun VMScreen(
 
                                     val nowMs = android.os.SystemClock.uptimeMillis()
 
-                                    if (directTouchMode) {
+                                    if (directTouchMode && !inputSettings.relativeMouseMode) {
                                         val normX = ((event.x / touchAreaWidth) * 32767f).toInt().coerceIn(0, 32767)
                                         val normY = ((event.y / touchAreaHeight) * 32767f).toInt().coerceIn(0, 32767)
                                         when (event.actionMasked) {
@@ -1046,6 +2054,7 @@ fun VMScreen(
                                                 touchTracker.touchLastY = event.y
                                                 touchTracker.touchActive = true
                                                 touchTracker.touchMoved = false
+                                                touchDeltaAccumulator.reset()
                                                 true
                                             }
 
@@ -1067,10 +2076,11 @@ fun VMScreen(
                                                         touchTracker.lastMoveSendMs = nowMs
                                                         touchTracker.touchLastX = event.x
                                                         touchTracker.touchLastY = event.y
-                                                        if (vm.pointerMode == "Tablet") {
+                                                        val touchSens = inputSettings.touchSensitivity
+                                                        if (vm.pointerMode == "Tablet" && !inputSettings.relativeMouseMode) {
                                                             // Smooth virtual trackpad over single lean usb-tablet
-                                                            val scaleX = (32767f / touchAreaWidth) * mouseSensitivity * 1.4f
-                                                            val scaleY = (32767f / touchAreaHeight) * mouseSensitivity * 1.4f
+                                                            val scaleX = (32767f / touchAreaWidth) * touchSens * 1.4f
+                                                            val scaleY = (32767f / touchAreaHeight) * touchSens * 1.4f
                                                             touchTracker.virtualCursorX = (touchTracker.virtualCursorX + totalDx * scaleX).coerceIn(0f, 32767f)
                                                             touchTracker.virtualCursorY = (touchTracker.virtualCursorY + totalDy * scaleY).coerceIn(0f, 32767f)
                                                             redBoxActivity?.moveRedBoxMouseAbsolute(
@@ -1078,7 +2088,14 @@ fun VMScreen(
                                                                 touchTracker.virtualCursorY.toInt()
                                                             )
                                                         } else {
-                                                            redBoxActivity?.moveRedBoxMouse(totalDx * mouseSensitivity, totalDy * mouseSensitivity)
+                                                            val (dx, dy) = touchDeltaAccumulator.accumulate(
+                                                                rawDx = totalDx,
+                                                                rawDy = totalDy,
+                                                                scale = touchSens * 1.5f
+                                                            )
+                                                            if (dx != 0 || dy != 0) {
+                                                                redBoxActivity?.moveRedBoxMouseRaw(dx, dy)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1110,7 +2127,7 @@ fun VMScreen(
                     }
                 }
 
-                if (isFullscreen) {
+                if (isFullscreen && !isInPipMode) {
                     RedBoxVmAnimatedToolbar(visible = showFullscreenToolbar) {
                         Card(
                             modifier = Modifier
@@ -1229,16 +2246,17 @@ fun VMScreen(
                                                     )
                                                 }
                                                 HorizontalDivider()
-                                                listOf("Off", "CRT Scanlines", "Warm Amber", "Retro Green").forEach { filter ->
+                                                RgeShaderMode.entries.forEach { shader ->
                                                     DropdownMenuItem(
-                                                        text = { Text("Filter: $filter") },
+                                                        text = { Text("Shader: ${shader.label}") },
                                                         leadingIcon = {
-                                                            if (crtFilterMode == filter) {
+                                                            if (selectedShaderMode == shader) {
                                                                 Icon(Icons.Filled.Check, contentDescription = null)
                                                             }
                                                         },
                                                         onClick = {
-                                                            crtFilterMode = filter
+                                                            applyShaderMode(shader)
+                                                            crtFilterMode = if (shader.id >= 3) shader.shortLabel else "Off"
                                                             showScalingMenu = false
                                                         }
                                                     )
@@ -1249,30 +2267,53 @@ fun VMScreen(
                                         VmToolbarAction.CRT_FILTER -> Box {
                                             RedBoxToolbarButton(
                                                 icon = "📺",
-                                                label = if (crtFilterMode == "Off") "CRT" else "CRT On",
-                                                active = crtFilterMode != "Off",
+                                                label = if (selectedShaderMode == RgeShaderMode.STANDARD) "Shader" else selectedShaderMode.shortLabel,
+                                                active = selectedShaderMode != RgeShaderMode.STANDARD,
                                                 onClick = { showCrtMenu = true }
                                             )
                                             DropdownMenu(
                                                 expanded = showCrtMenu,
                                                 onDismissRequest = { showCrtMenu = false }
                                             ) {
-                                                listOf("Off", "CRT Scanlines", "Warm Amber", "Retro Green").forEach { filter ->
+                                                RgeShaderMode.entries.forEach { shader ->
                                                     DropdownMenuItem(
-                                                        text = { Text("Filter: $filter") },
+                                                        text = {
+                                                            Column {
+                                                                Text(shader.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                                Text(shader.description, fontSize = 10.sp, color = RedBoxTextSecondary)
+                                                            }
+                                                        },
                                                         leadingIcon = {
-                                                            if (crtFilterMode == filter) {
-                                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                                            if (selectedShaderMode == shader) {
+                                                                Icon(Icons.Filled.Check, contentDescription = null, tint = RedBoxCyan)
                                                             }
                                                         },
                                                         onClick = {
-                                                            crtFilterMode = filter
+                                                            applyShaderMode(shader)
+                                                            crtFilterMode = if (shader.id >= 3) shader.shortLabel else "Off"
                                                             showCrtMenu = false
                                                         }
                                                     )
                                                 }
                                             }
                                         }
+
+                                        VmToolbarAction.PAUSE -> RedBoxToolbarButton(
+                                            icon = if (isVmPaused) "▶" else "⏸",
+                                            label = if (isVmPaused) "Resume" else "Pause",
+                                            active = isVmPaused,
+                                            onClick = { redBoxActivity?.togglePauseRedBoxVm() }
+                                        )
+
+                                        VmToolbarAction.SNAPSHOTS -> RedBoxToolbarButton(
+                                            icon = "🔖",
+                                            label = "Snaps",
+                                            active = liveSnapshots.isNotEmpty(),
+                                            onClick = {
+                                                redBoxActivity?.requestVmSnapshots()
+                                                showSnapshotsDialog = true
+                                            }
+                                        )
 
                                         VmToolbarAction.CDROM -> RedBoxToolbarButton(
                                             icon = "💿",
@@ -1281,10 +2322,67 @@ fun VMScreen(
                                             onClick = { showCdRomDialog = true }
                                         )
 
+                                        VmToolbarAction.MONITOR -> RedBoxToolbarButton(
+                                            icon = ">_",
+                                            label = "Monitor",
+                                            onClick = { showMonitorDialog = true }
+                                        )
+
                                         VmToolbarAction.SCREENSHOT -> RedBoxToolbarButton(
                                             icon = "📷",
                                             label = "Shot",
                                             onClick = { takeScreenshot() }
+                                        )
+
+                                        VmToolbarAction.RECORD -> RedBoxToolbarButton(
+                                            icon = "⏺",
+                                            label = if (isRecordingVideo) "Stop Rec" else "Rec",
+                                            active = isRecordingVideo,
+                                            danger = isRecordingVideo,
+                                            onClick = { toggleVideoRecording() }
+                                        )
+
+                                        VmToolbarAction.PORTAL -> RedBoxToolbarButton(
+                                            icon = "🌐",
+                                            label = "Portal",
+                                            active = isAirViewActive,
+                                            onClick = {
+                                                redBoxActivity?.ensurePortalRunning()
+                                                showPortalDialog = true
+                                            }
+                                        )
+
+                                        VmToolbarAction.PIP -> RedBoxToolbarButton(
+                                            icon = "⧉",
+                                            label = "PiP",
+                                            onClick = {
+                                                redBoxActivity?.enterVmPictureInPicture()
+                                            }
+                                        )
+
+                                        VmToolbarAction.EXT_DISPLAY -> RedBoxToolbarButton(
+                                            icon = "🖥",
+                                            label = "Ext Disp",
+                                            active = isExternalDisplayActive,
+                                            onClick = {
+                                                val msg = redBoxActivity?.toggleExternalMonitorMode() ?: "Unavailable"
+                                                Toast.makeText(redBoxContext, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
+
+                                        VmToolbarAction.POINTER_CAPTURE -> RedBoxToolbarButton(
+                                            icon = "🖱",
+                                            label = if (pointerCaptureEnabled) "Unlock" else "Lock Mouse",
+                                            active = pointerCaptureEnabled,
+                                            onClick = {
+                                                pointerCaptureEnabled = !pointerCaptureEnabled
+                                                Toast.makeText(
+                                                    redBoxContext,
+                                                    if (pointerCaptureEnabled) "Cursor Locked (1:1 Raw) · Press Ctrl+Alt to release"
+                                                    else "Cursor Lock released",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         )
 
                                         VmToolbarAction.LOGS -> RedBoxToolbarButton(
@@ -1416,7 +2514,49 @@ fun VMScreen(
                     }
                 }
 
-                if (showGamepad) {
+                if (isExternalDisplayActive && !isInPipMode) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xCC0D1422),
+                        border = BorderStroke(1.2.dp, RedBoxLiquidGlassRimBrush)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.DesktopWindows, null, tint = RedBoxCyan, modifier = Modifier.size(34.dp))
+                            Text(
+                                text = "External Monitor Desktop Active",
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "This screen is now a full-size trackpad.\nSlide to move · Tap = Click · 2-Finger Tap = Right Click",
+                                color = Color(0xFFB7C4DA),
+                                fontSize = 11.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    val msg = redBoxActivity?.toggleExternalMonitorMode() ?: ""
+                                    if (msg.isNotBlank()) Toast.makeText(redBoxContext, msg, Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                            ) {
+                                Text("Return Display to This Screen", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (showGamepad && !isInPipMode) {
                     RedBoxOnScreenGamepad(
                         onKey = { keyCode, down ->
                             redBoxActivity?.sendRedBoxKeyboardKey(keyCode, down)
@@ -1424,7 +2564,7 @@ fun VMScreen(
                     )
                 }
 
-                if (showHud) {
+                if (showHud && !isInPipMode) {
                     RedBoxPerformanceHud(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -1434,6 +2574,14 @@ fun VMScreen(
                         rgeLiveFps = rgeLiveFps,
                         guestWidth = rgeGuestWidth,
                         guestHeight = rgeGuestHeight,
+                        rgeGpuActive = rgeGpuActive,
+                        rgeGpuName = rgeGpuName,
+                        rgeGpuSwapCount = rgeGpuSwapCount,
+                        effectiveRamMb = effectiveRamMb,
+                        effectiveTcgMb = effectiveTcgMb,
+                        below4gMb = below4gMb,
+                        above4gMb = above4gMb,
+                        ramClamped = ramClamped,
                         fpsHistory = fpsHistory,
                         batteryTempTenths = batteryTempTenths,
                         thermalStatus = thermalStatus,
@@ -1442,7 +2590,7 @@ fun VMScreen(
                     )
                 }
 
-                if (showSpecialKeys) {
+                if (showSpecialKeys && !isInPipMode) {
                     RedBoxSpecialKeysBar(
                         modifier = Modifier.align(Alignment.BottomCenter),
                         onKey = { keyCode, down ->
@@ -1454,6 +2602,95 @@ fun VMScreen(
                     )
                 }
 
+                if (isRecordingVideo && !isInPipMode) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 12.dp, top = if (isFullscreen) 64.dp else 12.dp)
+                            .clickable { toggleVideoRecording() },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xE6C62828),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                            Text(
+                                text = "REC ${RedBoxRecorderSpecHelper.formatDuration(recordingElapsedSec)} · Tap to Stop",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+
+                if ((isVmPaused || isSandboxSession || isAirViewActive) && !isInPipMode) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isVmPaused) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xCCFF9800),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                                modifier = Modifier.clickable { redBoxActivity?.togglePauseRedBoxVm() }
+                            ) {
+                                Text(
+                                    text = "⏸ PAUSED — Tap to Resume",
+                                    color = Color.Black,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        if (isSandboxSession) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xCC00BCD4),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "🛡 SANDBOX (No Disk Writes)",
+                                    color = Color.Black,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        if (isAirViewActive) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xCC0E7D46),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                modifier = Modifier.clickable { showPortalDialog = true }
+                            ) {
+                                Text(
+                                    text = "📡 AIRVIEW LIVE",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (showShutdownConfirmation) {
                     AlertDialog(
                         onDismissRequest = { showShutdownConfirmation = false },
@@ -1463,14 +2700,14 @@ fun VMScreen(
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Filled.Close,
+                                    imageVector = Icons.Filled.PowerSettingsNew,
                                     contentDescription = null,
                                     tint = RedBoxCrimson,
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "Shutdown Machine?",
+                                    text = "VM Power Controls",
                                     fontWeight = FontWeight.Black,
                                     fontSize = 18.sp,
                                     color = RedBoxTextPrimary
@@ -1478,24 +2715,57 @@ fun VMScreen(
                             }
                         },
                         text = {
-                            Text(
-                                text = "Request ACPI shutdown for '${vm.name}'? Make sure guest work has been saved.",
-                                color = RedBoxTextSecondary,
-                                fontSize = 13.sp
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    showShutdownConfirmation = false
-                                    onStop()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("SHUTDOWN", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Choose a power action for '${vm.name}':",
+                                    color = RedBoxTextSecondary,
+                                    fontSize = 13.sp
+                                )
+                                Button(
+                                    onClick = {
+                                        showShutdownConfirmation = false
+                                        redBoxActivity?.sendAcpiPowerdownRedBoxVm()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = RedBoxCyan)
+                                ) {
+                                    Text("ACPI Graceful Shutdown (Safe OS Exit)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Black)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        showShutdownConfirmation = false
+                                        redBoxActivity?.togglePauseRedBoxVm()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(if (isVmPaused) "Resume VM" else "Pause VM (Freeze CPU)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        showShutdownConfirmation = false
+                                        redBoxActivity?.hardResetRedBoxVm()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Hard Reboot (Reset PC)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        showShutdownConfirmation = false
+                                        onStop()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = RedBoxCrimson)
+                                ) {
+                                    Text("Force Power Off", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                }
                             }
                         },
+                        confirmButton = {},
                         dismissButton = {
                             TextButton(onClick = { showShutdownConfirmation = false }) {
                                 Text("CANCEL", color = RedBoxTextSecondary, fontWeight = FontWeight.Bold, fontSize = 11.sp)
@@ -1624,20 +2894,20 @@ fun VMScreen(
 
                         VMControlCard(
                             modifier = Modifier.weight(1f),
-                            icon = "📜",
-                            title = "Live Logs",
+                            icon = if (isRecordingVideo) "⏹" else "⏺",
+                            title = if (isRecordingVideo) "Stop REC" else "Record MP4",
                             onClick = {
-                                refreshLiveLogs()
-                                showLogsDialog = true
+                                toggleVideoRecording()
                             }
                         )
 
                         VMControlCard(
                             modifier = Modifier.weight(1f),
-                            icon = "✎",
-                            title = "Edit Toolbar",
+                            icon = "📜",
+                            title = "Live Logs",
                             onClick = {
-                                showCustomizeToolbarDialog = true
+                                refreshLiveLogs()
+                                showLogsDialog = true
                             }
                         )
                     }
@@ -1710,9 +2980,18 @@ private fun RedBoxToolbarButton(
         "Pad" -> Icons.Filled.SportsEsports
         "HUD" -> Icons.Filled.Speed
         "Fill", "Fit", "4:3", "16:9" -> Icons.Filled.AspectRatio
-        "CRT", "CRT On" -> Icons.Filled.Tv
+        "CRT", "CRT On", "Shader", "GPU", "Sharp", "Pixel", "Amber", "Green" -> Icons.Filled.AutoFixHigh
+        "Pause" -> Icons.Filled.Pause
+        "Resume" -> Icons.Filled.PlayArrow
+        "Snaps" -> Icons.Filled.Bookmarks
+        "Monitor" -> Icons.Filled.Code
         "CD-ROM" -> Icons.Filled.Album
         "Shot" -> Icons.Filled.CameraAlt
+        "Rec", "Stop Rec" -> Icons.Filled.Videocam
+        "Portal" -> Icons.Filled.Hub
+        "PiP" -> Icons.Filled.PictureInPictureAlt
+        "Ext Disp" -> Icons.Filled.DesktopWindows
+        "Lock Mouse", "Unlock" -> Icons.Filled.AdsClick
         "Logs" -> Icons.Filled.Terminal
         "Edit Bar" -> Icons.Filled.Edit
         "Settings" -> Icons.Filled.Settings
